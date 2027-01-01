@@ -7,3 +7,4 @@ ml/data/
 .pytest_cache/
 .coverage
 ml/generate.log
+demo/output/

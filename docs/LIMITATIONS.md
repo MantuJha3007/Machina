@@ -41,13 +41,11 @@
 
 ## AI warm start
 
-- Experimental. Trained only on synthetic problems at 1 mm cells with one filter radius, so the
-  sample parts (other sizes and radii) are outside the training data.
-- The prediction is only a starting point; every design shown comes from the physics optimizer.
+- Not trained and not measured. The inference code has never run against a model.
 
 ## Differences from the approved blueprint
 
 - One `runs` table with results as files, not separate results, checks and artifacts tables.
 - Geometry upload and sample-part endpoints differ in shape.
-- The AI ensemble has 3 members, not 5, and fewer than 2,500 training cases.
+- The AI warm-start experiment in the blueprint was not carried out.
 - 3D optimization was not attempted (out of scope for this version).

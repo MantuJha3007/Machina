@@ -17,7 +17,7 @@ compared with a physical test. Read [docs/LIMITATIONS.md](docs/LIMITATIONS.md) f
 6. Independent 3D check: Netgen quadratic tetrahedra solved by CalculiX
 7. Manufacturing checks, comparison with the original and with a thinner plate of equal mass
 8. 3D web interface and PDF report
-9. Experimental AI warm start (measured; see [ml/RESULTS.md](ml/RESULTS.md))
+9. AI warm start: code only, never trained (see [ml/RESULTS.md](ml/RESULTS.md))
 
 ## Requirements
 
@@ -55,7 +55,7 @@ npm run build --prefix web
 docker build -t lwd-ccx -f infra/ccx.Dockerfile infra
 ```
 
-Optional, for the AI warm start:
+Optional, only to experiment with the untrained AI code:
 
 ```powershell
 pip install -r requirements-ai.txt --index-url https://download.pytorch.org/whl/cpu
@@ -102,5 +102,6 @@ python -m benchmarks.run
 | [docs/RESULTS.md](docs/RESULTS.md) | Test results, status of each feature, scorecard |
 | [docs/LIMITATIONS.md](docs/LIMITATIONS.md) | Known bugs and limitations |
 | [benchmarks/RESULTS.md](benchmarks/RESULTS.md) | Benchmark and solver comparison |
-| [ml/RESULTS.md](ml/RESULTS.md) | AI experiment |
+| [ml/RESULTS.md](ml/RESULTS.md) | AI experiment (not run) |
+| [demo/DEMO_GUIDE.md](demo/DEMO_GUIDE.md) | Four demos and how to present them |
 | [docs/LICENSES.md](docs/LICENSES.md) | Dependency licences |
