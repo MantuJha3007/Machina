@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 
 globalThis.LWD_API_BASE = process.env.LWD_URL || 'http://127.0.0.1:8000'
-const { api } = await import('../src/api.js')
+const { api } = await import('../src/lib/api.ts')
 
 const health = await api.health()
 assert.equal(health.ok, true)

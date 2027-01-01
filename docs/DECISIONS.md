@@ -13,6 +13,7 @@
 | D9 | UI polls | SSE | simpler; the SSE endpoint exists |
 | D10 | AI only proposes a start design; physics decides | AI output as a design | safety and honesty |
 | D11 | Failing checks are reported, never tuned away | relaxing limits for the cantilever | evidence over appearance |
+| D12 | Frontend migrated to Next.js 16 (TypeScript, App Router, `output: 'export'`) serving `web/out/` from FastAPI | extra Node server in `run_app.py` | keeps local single-command startup while matching target stack and adding redesigned dark/light CAD workspace |
 
 ## Open decisions (owner's call)
 1. Optimizer for stress/displacement constraints (write MMA from the literature, or another permissive implementation).

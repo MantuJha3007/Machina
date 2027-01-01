@@ -320,6 +320,7 @@ def export(run_id: int, fmt: str):
     return FileResponse(path, media_type=media, filename=f"run{run_id}_{name}")
 
 
-_dist = store.ROOT / "web" / "dist"
+_out = store.ROOT / "web" / "out"
+_dist = _out if _out.is_dir() else store.ROOT / "web" / "dist"
 if _dist.is_dir():
     app.mount("/", StaticFiles(directory=_dist, html=True), name="web")
