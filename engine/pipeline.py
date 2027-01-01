@@ -132,7 +132,8 @@ def run(solid, setup: dict, outdir, progress=None, mode: str = "optimize", x0=No
     say("optimize", None)
     solid_mask, void_mask = keep_regions(grid, model, setup)
     simp = Simp(model, mat["E"], filter_radius(setup), solid_mask, void_mask,
-                robust=setup.get("robust", True))
+                robust=setup.get("robust", True),
+                boundary_padding=setup.get("boundary_padding", True))
     last = [0.0]
 
     def on_iter(entry, rho):
@@ -170,10 +171,7 @@ def run(solid, setup: dict, outdir, progress=None, mode: str = "optimize", x0=No
     say("checks", None)
     checks = check(extract_profile(part), setup, info["pieces"], original=profile)
 
-    yield_, sf_req = mat["yield"], setup["safety_factor"]
-    for item in (base3d, ver, finer, thin):
-        item["safety_factor"] = yield_ / item["max_von_mises"]
-        item["safety_factor_peak"] = yield_ / item["max_von_mises_peak"]
+    sf_req = setup["safety_factor"]
     limits = [
         {"name": "Maximum displacement", "measured": finer["max_displacement"],
          "limit": setup["max_displacement_mm"],

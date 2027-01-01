@@ -196,6 +196,8 @@ def analyse(solid, profile: PartProfile, setup: dict, material: dict, maxh: floa
         "max_displacement": float(np.linalg.norm(U, axis=1).max()),
         "max_von_mises_peak": float(vm.max()),
         "max_von_mises": float(vm[away].max()),
+        "safety_factor": float(material["yield"] / vm[away].max()),
+        "safety_factor_peak": float(material["yield"] / vm.max()),
         "stress_exclusion_mm": float(radius),
         "reaction_error": balance,
         "volume": volume,

@@ -24,31 +24,44 @@ class Cancelled(Exception):
     pass
 
 
-def filter_matrix(centres: np.ndarray, rmin: float):
+def filter_matrix(centres: np.ndarray, rmin: float, h: float | None = None):
+    """Cone filter. With `h` given, space outside the part counts as void (Clausen and
+    Andreassen 2017): without this, members along the boundary can be thinner than rmin."""
     tree = cKDTree(centres)
     d = tree.sparse_distance_matrix(tree, rmin, output_type="coo_matrix")
     w = sparse.csr_matrix((np.maximum(0.0, rmin - d.data), (d.row, d.col)), shape=d.shape)
-    return sparse.diags(1.0 / np.asarray(w.sum(1)).ravel()) @ w
+    if h is None:
+        total = np.asarray(w.sum(1)).ravel()
+    else:
+        k = np.arange(-int(rmin / h), int(rmin / h) + 1) * h
+        full = np.maximum(0.0, rmin - np.hypot(*np.meshgrid(k, k))).sum()
+        total = np.full(len(centres), full)
+    return sparse.diags(1.0 / total) @ w
 
 
 def project(x, beta, eta=ETA):
+    if beta <= 0:                       # no projection (classic density filter)
+        return np.array(x, float)
     den = np.tanh(beta * eta) + np.tanh(beta * (1 - eta))
     return (np.tanh(beta * eta) + np.tanh(beta * (x - eta))) / den
 
 
 def dproject(x, beta, eta=ETA):
+    if beta <= 0:
+        return np.ones_like(x)
     den = np.tanh(beta * eta) + np.tanh(beta * (1 - eta))
     return beta * (1 - np.tanh(beta * (x - eta)) ** 2) / den
 
 
 class Simp:
-    def __init__(self, model: Model, E0: float, rmin: float, solid=None, void=None, robust=False):
+    def __init__(self, model: Model, E0: float, rmin: float, solid=None, void=None, robust=False,
+                 boundary_padding=False):
         ne = model.grid.ne
         self.model, self.E0, self.robust = model, E0, robust
         self.solid = np.zeros(ne, bool) if solid is None else solid.copy()
         self.void = np.zeros(ne, bool) if void is None else void & ~self.solid
         self.design = ~(self.solid | self.void)
-        self.H = filter_matrix(model.grid.centres, rmin)
+        self.H = filter_matrix(model.grid.centres, rmin, model.grid.h if boundary_padding else None)
         self.Ht = self.H.T.tocsr()
 
     def physical(self, x, beta, eta=ETA):
