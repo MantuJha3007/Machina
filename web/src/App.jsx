@@ -138,7 +138,7 @@ export default function App() {
         }
         setRun(r)
         if (r.status === 'done') { await loadOutputs(r); refreshHistory() }
-        else if (!ACTIVE.includes(r.status)) { refreshHistory() }
+        else if (!ACTIVE.includes(r.status)) { setLive(null); setView('setup'); refreshHistory() }
         else if (!stop) setTimeout(tick, 800)
       } catch (e) {
         fail(e)
@@ -365,7 +365,7 @@ export default function App() {
         )}
         <div className="viewport">
           <Viewer profile={profile} view={view} settings={settings} selected={selected} onPick={setSelected}
-            fields={data} values={values} colorOf={colorOf} hideBelow={removed ? 0.5 : null}
+            fields={data} values={values} colorOf={colorOf} hideBelow={removed || (state === 'optimized' && shownField !== 'density') ? 0.5 : null}
             meshes={meshes} meshScale={scale} wireframe={wireframe} fitKey={geometry?.id} />
           {view === 'field' && values && (
             <div className="legend">
