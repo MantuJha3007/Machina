@@ -202,6 +202,25 @@ def _run_view(run):
     return out
 
 
+@app.get("/api/runs")
+def list_runs():
+    with store.db() as con:
+        rows = con.execute("SELECT r.id, r.mode, r.status, r.created, g.name AS geometry FROM runs r "
+                           "JOIN setups s ON s.id=r.setup_id JOIN geometries g ON g.id=s.geometry_id "
+                           "ORDER BY r.id DESC LIMIT 30")
+        return [dict(r) for r in rows]
+
+
+@app.get("/api/runs/{run_id}/setup")
+def run_setup(run_id: int):
+    """Everything needed to reopen a run in the interface."""
+    setup = store.get("setups", _need("runs", run_id)["setup_id"])
+    geo = store.get("geometries", setup["geometry_id"])
+    return {"settings": json.loads(setup["settings"]),
+            "geometry": {"id": geo["id"], "name": geo["name"], "project_id": geo["project_id"],
+                         "profile": json.loads(geo["profile"])}}
+
+
 @app.get("/api/runs/{run_id}")
 def get_run(run_id: int):
     run = _need("runs", run_id)
