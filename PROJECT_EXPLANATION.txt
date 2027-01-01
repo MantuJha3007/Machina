@@ -1,0 +1,1259 @@
+================================================================================
+LIGHTWEIGHT DESIGN WORKSPACE — COMPLETE PROJECT EXPLANATION
+================================================================================
+
+Generated from repository source code and documentation on 2027-01-01.
+Repository: https://github.com/Hemant-gupta2006/lightweight-design-workspace
+            (private; active working branch: feat/prototype; main holds only
+            the initial commit)
+Owner:      Hemant Gupta
+Version:    0.1.0 (engine, API, web package)
+
+DISCLAIMER: This project is a LOCAL PROTOTYPE. It is NOT validated for
+production use, NOT a safety certification tool, and NO physical testing or
+commercial-solver comparison on optimized parts has been performed.
+
+
+================================================================================
+1. EXECUTIVE SUMMARY & PURPOSE
+================================================================================
+
+In one sentence:
+  "You give it a flat metal part, where it is held and what pushes on it; it
+   removes the material that is not needed, then a second, independent solver
+   checks the lighter part."
+
+Product idea:
+  A deep-tech startup concept offering AI-assisted generative design and
+  topology optimization for lightweight machine components.
+
+Problem addressed:
+  Machine parts (brackets, links, mounting plates) are often heavier than
+  necessary. Commercial generative design software is expensive, and its
+  outputs still require manual engineering verification and CAD rework.
+
+Target users and use cases:
+  Mechanical design engineers at small manufacturers, robotics and automation
+  builders, and job shops working with flat constant-thickness parts cut by
+  waterjet or laser, or machined with 2.5-axis milling.
+
+Vision:
+  Upload a part (STEP), specify material, fixed faces, loads, and limits, and
+  receive a lighter, manufacturable CAD design paired with an honest evidence
+  report. AI is intended to be used ONLY where measured evidence shows it helps
+  (currently, the AI component is code-only and untrained).
+
+
+================================================================================
+2. CURRENT SCOPE, NON-GOALS & HONEST STATUS
+================================================================================
+
+Current agreed scope:
+  - 2.5D prismatic parts only (flat, constant thickness, identical top/bottom
+    planar caps, side walls perpendicular to the caps).
+  - In-plane static loads only.
+  - Single load case per run.
+  - Linear elastic, small-strain, isotropic material model.
+  - Single-user, local execution on 127.0.0.1 (no login or network exposure).
+  - Engineering units: mm (length), N (force), MPa (stress/modulus),
+    N*mm (compliance), kg/m^3 (material density), kg or g (mass).
+
+Explicit non-goals for this version:
+  - Unrestricted 3D topology optimization.
+  - Certification or safety approval.
+  - Buckling, fatigue, vibration (modal), impact, thermal, creep, bolted-joint
+    contact, bolt preload, or out-of-plane load analysis.
+  - Cloud or multi-user SaaS deployment.
+  - Paid solvers or external services.
+  - Training AI models on customer CAD data.
+
+Status summary (from PROJECT_STATUS.md, dated 2027-01-01):
+  - Completed: STEP upload/validation (prismatic), 4-material table (unconfirmed
+    handbook figures), 2D FEM baseline, live optimization view, density/stress/
+    displacement field views, STEP/STL/PDF export, CalculiX verification via
+    Docker, displacement/stress/safety-factor evaluation, raster-based
+    manufacturing checks, original-vs-optimized comparison, lightest-design
+    volume search (tested on a small part; not clicked through in UI),
+    previous-runs listing/reopening, clean Windows 11 install.
+  - Partial: Loads/supports/keep regions (force axes are part-local, UI only
+    creates circle keep regions even though backend accepts rectangles),
+    SIMP optimizer (cantilever sample fails minimum wall width check), CAD
+    reconstruction (newly cut walls are short flat facets).
+  - Broken: 3D mesh and Compare views display wrongly for parts NOT drawn in
+    the global XY plane (K-01).
+  - Missing: Delete/retention for uploaded CAD and runs, authentication,
+    physical or external commercial-solver validation, DB migrations.
+  - Untested / Not run: Native LWD_CCX solver path (also misreported by health
+    endpoint, K-04), Linux/macOS support, STEP interoperability in other CAD
+    software, unit-scaling and chamfer edge cases, AI warm-start performance
+    (no trained model exists).
+
+Verification baseline recorded in repo docs:
+  - 57 passing pytest tests on a clean Windows 11 clone (2027-01-01).
+  - Without Docker: 47 passed, 10 deselected (`ccx` marker), 73% line coverage
+    across engine/, api/, and worker/ (subprocesses not counted). Full-suite
+    coverage is NOT MEASURED.
+
+
+================================================================================
+3. HIGH-LEVEL ARCHITECTURE & DATA FLOW
+================================================================================
+
+Component diagram:
+
+  Browser: React 19 + Vite 8 + three.js / @react-three/fiber / drei (web/src)
+     |
+     | HTTP / JSON on http://127.0.0.1:8000
+     | UI polls GET /api/runs/{id} every 0.8 s while queued/running
+     v
+  FastAPI Server (api/app.py) <---> SQLite database: data/app/app.db (api/store.py)
+     |   - inserts runs with status='queued'        ^
+     |   - serves built UI from web/dist            | claim (BEGIN IMMEDIATE),
+     |                                              | status, progress, cancel
+     |                                              |
+  Worker Process (worker/main.py): 1 process, 1 job at a time
+     |
+     v
+  Engineering Engine (engine/, zero web imports)
+     |   Writes artifacts to data/app/runs/<id>/ :
+     |     result.json, fields_baseline.npz, fields_optimized.npz,
+     |     mesh_original.npz, mesh_optimized.npz, live_density.npy,
+     |     optimized.step, optimized.stl, report.pdf
+     |
+     +---> Independent 3D Solver: CalculiX (ccx)
+           Default: `docker run --rm -i --network none lwd-ccx`
+                    (deck piped via stdin, .dat output read from stdout; no
+                    mounted folders, no network access)
+           Optional: native `ccx` binary via env var LWD_CCX
+
+  Optional ML package (ml/):
+     Imported lazily ONLY by worker/main.py when mode == "optimize_ai".
+     Hidden in the UI unless ml/model/warmstart.pt exists.
+
+Startup (`run_app.py`):
+  Launches `python -m worker.main` as a child subprocess, then runs Uvicorn
+  serving `api.app:app` on `127.0.0.1:<LWD_PORT>` (default 8000). Terminates
+  the worker in a `finally` block when Uvicorn exits.
+
+Data flow of a single optimization run:
+  1. User creates a project and adds geometry (built-in benchmark or uploaded
+     STEP <= 20 MB). The API stores the STEP file under
+     `data/app/geometry/<uuid>.step`, computes its SHA-256 hash, extracts the
+     2D profile and local coordinate frame, and saves profile JSON in SQLite.
+  2. `PUT /api/projects/{pid}/setup` validates every setting thoroughly by
+     actually constructing the FEM Grid, Model, keep_regions, and Simp filter,
+     and verifying volume_fraction sits between kept*1.02 and removable.
+  3. `POST /api/projects/{pid}/runs` inserts a queued run row in SQLite (202).
+  4. Worker claims the oldest queued job with `BEGIN IMMEDIATE`, reloads the
+     STEP file from disk, and runs `engine.pipeline.run` (or `run_search` for
+     mode='search', or `ml.warmstart.initial_design` then `pipeline.run` for
+     mode='optimize_ai').
+  5. Pipeline runs:
+       a. Profile extraction + validation
+       b. 2D FEM baseline solve + 3D CalculiX baseline verification
+       c. SIMP topology optimization (periodically saving live_density.npy)
+       d. CAD solid reconstruction + STEP/STL export
+       e. 3D CalculiX verification (coarse mesh, fine mesh at 0.65x, and
+          equal-mass thinner plate)
+       f. Raster-based manufacturing checks
+       g. Pass/fail limit evaluation + result.json write
+  6. Worker runs `engine.report.write_report` to generate `report.pdf`, then
+     marks the run `done` (or `cancelled` / `failed`).
+  7. Browser UI fetches field arrays, surface meshes, and downloadable exports
+     (PDF, STEP, STL).
+
+Architectural boundaries (strictly enforced):
+  - `engine/` never imports `api/`, `worker/`, or `web/`. All engineering
+    calculations live exclusively inside `engine/`.
+  - The frontend displays engineering values computed by `engine/`; it only
+    computes visual display transforms (colour ramps, exaggerated deformation).
+  - `engine/verify.py` must NEVER import `engine/fea.py` or `engine/topopt.py`
+    (enforced by an automated test in `tests/test_verify.py`).
+  - `ml/` is optional; only `worker/main.py` imports it lazily.
+
+Concurrency and error handling:
+  - Single worker process, one job at a time.
+  - Job claiming uses SQLite `BEGIN IMMEDIATE`.
+  - Cancellation is cooperative: the worker checks the DB `cancel` flag inside
+    the progress callback (between stages and optimizer iterations), NOT inside
+    an active CalculiX subprocess call (see K-12).
+  - On worker startup, any rows left in `status='running'` are marked `failed`
+    with error "Interrupted: the worker stopped".
+  - `ModelError`, `GeometryError`, `VerificationError`, and `ValueError` are
+    caught and saved as readable run error messages. Other exceptions log a
+    traceback and return a short internal-error message.
+
+
+================================================================================
+4. COMPLETE REPOSITORY / DIRECTORY STRUCTURE
+================================================================================
+
+Root files:
+  AGENTS.md                  Coding-agent instructions, rules, and constraints.
+  GEMINI.md                  Antigravity / Gemini notes (complements AGENTS.md).
+  README.md                  Short project intro and quick-start commands.
+  HANDOVER.md                Concise handover pointer for new contributors/agents.
+  PROJECT_OVERVIEW.md        Product idea, vision, target users, scope, non-goals.
+  PROJECT_STATUS.md          Feature-by-feature status matrix (2027-01-01).
+  KNOWN_ISSUES.md            Tracked bugs K-01..K-14, risks, open decisions.
+  CHANGELOG.md               Commit-grouped history (all on 2027-01-01).
+  pytest.ini                 pytest config (`ccx` marker, testpaths=tests).
+  requirements.txt           Pinned runtime Python dependencies.
+  requirements-dev.txt       Runtime + test/dev dependencies.
+  requirements-ai.txt        Optional CPU PyTorch pin (`torch==2.16.0`).
+  run_app.py                 Starts worker subprocess + Uvicorn API server.
+  .gitignore                 Excludes .venv/, ml/model/, data/, etc.
+
+engine/ — Pure engineering core (no web dependencies):
+  __init__.py                `__version__ = "0.1.0"`.
+  materials.py               4 fixed isotropic materials (handbook values).
+  profile.py                 Pure-Python Edge & PartProfile dataclasses.
+  geometry.py                STEP I/O, prism detection, local frame, STL export.
+  benchmarks.py              3 parametric CAD benchmark parts + default setups.
+  fea.py                     2D plane-stress Q4 FEM solver (Grid, Model, splu).
+  topopt.py                  SIMP optimizer, cone filter, projection, robust
+                             eroded/dilated formulation, OC update, schedules.
+  rebuild.py                 Marching-squares contour -> smooth/simplify ->
+                             extrude -> boolean intersect with original solid.
+  verify.py                  Independent 3D Netgen C3D10 mesher + CalculiX runner.
+  manufacturing.py           Morphological raster checks (wall, slot, radius).
+  pipeline.py                End-to-end job orchestration & bisection search.
+  report.py                  A4 PDF engineering evidence report (ReportLab +
+                             matplotlib figures).
+
+api/ — HTTP API and persistence:
+  __init__.py
+  store.py                   SQLite WAL wrapper, schema init, directory helpers.
+  app.py                     FastAPI endpoints, Pydantic schemas, host guard,
+                             static serving of web/dist.
+
+worker/ — Background job processor:
+  __init__.py
+  main.py                    Polling worker loop, atomic claim, run execution,
+                             cooperative cancel, error handling, report gen.
+
+web/ — React + three.js frontend:
+  package.json               React 19, Vite 8, three, @react-three/fiber, drei.
+  package-lock.json
+  vite.config.js             Vite build configuration.
+  index.html
+  src/main.jsx               React entrypoint.
+  src/api.js                 Fetch client wrapping all /api/* endpoints.
+  src/colors.js              Turbo-like result ramp & density color mapping.
+  src/styles.css             App layout and styling.
+  src/App.jsx                Main UI: workflow panels, polling, legends, export.
+  src/Viewer.jsx             three.js/R3F viewport: setup, picking, arrows,
+                             instanced 2D fields, 3D deformed/compare meshes.
+  src/Results.jsx            Convergence SVG chart, Comparison table, Checks list.
+  test/integration.mjs       Node client integration test for api.js.
+  dist/                      Built production frontend bundle (served by FastAPI).
+
+ml/ — Optional, untrained AI warm-start module:
+  __init__.py
+  problems.py                Synthetic 2D train (3) & unseen (2) problem families.
+  common.py                  8-channel 64x128 canvas encoding & sampling helpers.
+  model.py                   4-level U-Net (base=24, GroupNorm, SiLU).
+  generate.py                Multiprocess physics solver data generator.
+  train.py                   Ensemble U-Net trainer (AdamW + OneCycleLR).
+  warmstart.py               Inference + ensemble disagreement gate (0.12).
+  evaluate.py                Benchmark vs cold/short/nearest-neighbor baselines.
+  RESULTS.md                 States experiment was NOT run; no model exists.
+
+infra/ — Container definition:
+  ccx.Dockerfile             debian:bookworm-slim + calculix-ccx package.
+
+benchmarks/ — End-to-end validation runner:
+  run.py                     Runs cantilever, bracket, robot_link -> RESULTS.md.
+  RESULTS.md                 Saved output table & checks from the last run.
+
+demo/ — Presentation materials:
+  make_demos.py              Generates 4 demo figures and input STEP files.
+  DEMO_GUIDE.md              5-minute demo script and Q&A talking points.
+  1_wall_bracket.png / _input.step
+  2_robot_link.png / _input.step
+  3_two_foot_beam.png / _input.step
+  4_cantilever.png / _input.step
+
+scripts/ — Utility scripts:
+  licenses.py                Generates docs/DEPENDENCY_LICENSES.md from metadata.
+
+tests/ — Automated test suite:
+  conftest.py, helpers.py
+  test_fea.py                Q4 element modes, patch test, equilibrium,
+                             Timoshenko beam, refinement, scikit-fem, bad BCs.
+  test_topopt.py             FD gradients, filter, volume, convergence,
+                             reproducibility, MBB reference benchmark.
+  test_geometry.py           STEP round trip, frames, rejections, rebuild.
+  test_manufacturing.py      Thin wall, narrow slot, sharp corner, disconnect.
+  test_verify.py             Exact uniaxial bar, 2D vs CalculiX, independence
+                             check, full pipeline.
+  test_failures.py           Missing solver, bad load, cancel, failed limit,
+                             lightest-design search.
+  test_api.py                API validation, upload, cancel, full run.
+  test_frontend_integration.py  Executes web/test/integration.mjs vs live API.
+  test_ui.py                 Playwright browser E2E test (Edge/Chrome).
+
+data/ — Local persistent runtime data (gitignored; contains sample local DB):
+  app/app.db                 SQLite database (copied from earlier path; see K-03).
+  app/geometry/*.step        Two stored STEP files.
+
+docs/ — Extensive engineering, architecture, planning, and AI documentation:
+  README.md                  Documentation index.
+  ARCHITECTURE.md, PROJECT_STRUCTURE.md, TECH_STACK.md, DATABASE.md,
+  API_REFERENCE.md, DECISIONS.md, ENGINEERING_PIPELINE.md, ALGORITHMS.md,
+  ENGINEERING_LIMITATIONS.md, VALIDATION_AND_BENCHMARKS.md,
+  SECURITY_AND_PRIVACY.md, DEPENDENCY_LICENSES.md, ENVIRONMENT_SETUP.md,
+  BUILD_AND_RUN.md, DEVELOPMENT_WORKFLOW.md, TESTING_STRATEGY.md,
+  DEPLOYMENT_PLAN.md, IMPLEMENTATION_PLAN.md, DETAILED_TASK_BREAKDOWN.md,
+  AGENT_TASK_QUEUE.md, ANTIGRAVITY_HANDOVER.md, AI_AGENT_WORKFLOW.md,
+  AGENT_SKILLS.md, AI_ML.md, AI_GENERATION_GUIDELINES.md,
+  AI_DATASET_GUIDELINES.md, AI_MODEL_TRAINING_GUIDELINES.md,
+  AI_EVALUATION_FRAMEWORK.md, AI_TESTING_PROTOCOL.md,
+  AI_ACCEPTANCE_CRITERIA.md, AI_BENCHMARKS.md, AI_EXPERIMENT_LOG.md,
+  AI_FAILURE_ANALYSIS.md, AI_MODEL_CARD.md, templates/AI_EVALUATION_REPORT.md.
+  screenshots/               7 UI screenshots (1-setup .. 7-narrow).
+
+.agents/skills/ — 11 project-specific agent skills:
+  cad-step-geometry, debug-review-regression, engineering-testing,
+  fastapi-backend, fem-mechanics, independent-verification,
+  mesh-and-reconstruction, ml-experimentation, python-numerics,
+  react-three-frontend, topology-optimization.
+
+
+================================================================================
+5. END-TO-END ENGINEERING PIPELINE (engine/)
+================================================================================
+
+--------------------------------------------------------------------------------
+5.1 Units & Materials (engine/materials.py)
+--------------------------------------------------------------------------------
+Units: length in mm, force in N, stress/Young's modulus in MPa (N/mm^2),
+compliance in N*mm, density in kg/m^3, mass in kg (displayed in g).
+
+Four built-in isotropic materials (ALL marked: "Typical handbook value;
+confirm against supplier datasheet" — NOT certified data):
+
+  Key       Name                    E (MPa)   nu     Density (kg/m^3)  Yield (MPa)
+  al6061t6  Aluminium 6061-T6       68,900    0.330  2,700             276
+  al7075t6  Aluminium 7075-T6       71,700    0.330  2,810             503
+  s235      Structural steel S235  210,000    0.300  7,850             235
+  ti64      Titanium Ti-6Al-4V     113,800    0.342  4,430             880
+
+--------------------------------------------------------------------------------
+5.2 STEP Import, Prismatic Detection & Profile (engine/geometry.py, profile.py)
+--------------------------------------------------------------------------------
+Validation on import (`load_solid`):
+  - File must exist and be <= 20 MB (MAX_STEP_BYTES).
+  - First 200 bytes must contain `ISO-10303-21`.
+  - Parsed via Open CASCADE through `build123d.import_step`.
+  - Must contain EXACTLY ONE solid and `solid.is_valid` must be True.
+
+Prismatic part detection (`find_prism`):
+  - Finds unique planar face normal directions (sorted by largest face area).
+  - A candidate axis qualifies if:
+      * Exactly 2 planar cap faces are parallel to the axis (|n . n_f| > 0.999999).
+      * Every other face is perpendicular to the axis (sampled at a=(0.1, 0.37,
+        0.63, 0.9), b=(0.2, 0.8), checking |normal . n| <= 1e-4).
+      * Cap thickness t > 0, cap areas agree within 1e-4, and
+        |solid.volume - a0 * t| <= 1e-3 * solid.volume.
+  - If multiple axes qualify (e.g., a box), the THINNEST axis is selected as
+    the thickness direction W.
+
+Local coordinate frame (`extract_profile`):
+  - W = canonical normal axis (largest component positive).
+  - ref = global X [1,0,0] if |W_x| < 0.9 else global Y [0,1,0].
+  - U = normalized projection of ref into the cap plane.
+  - V = W x U.
+  - origin = W * (cap.center() . W) (keeps global XY when part lies in XY).
+  - 3D-to-2D mapping: p = origin + u*U + v*V + w*W.
+  - IMPORTANT (K-02): All forces [Fx, Fy] are interpreted in this local (U, V)
+    frame, which equals global (X, Y) ONLY for parts drawn in the XY plane.
+
+Edge extraction and discretization:
+  - Chains outer wire (loop 0) and inner hole wires (loop > 0) head to tail.
+  - Edge kinds: `"line"` (2 points), `"circle"` (closed circular edge, stores
+    center and radius), `"arc"` (open circular edge), `"curve"` (other curves).
+  - Non-line edges are sampled roughly every 0.5 mm (clamped to 24..720 segments).
+  - Stored as pure-Python `PartProfile` (loops, edges, thickness, frame) with
+    no CAD kernel dependency. Point-in-polygon tests use `matplotlib.path.Path`.
+
+Export (`write_step`, `write_stl`):
+  - STEP via `build123d.export_step`.
+  - STL via `build123d.export_stl` with tolerance=0.05 mm, angular_tolerance=0.2.
+
+--------------------------------------------------------------------------------
+5.3 Built-in Benchmark Parts (engine/benchmarks.py)
+--------------------------------------------------------------------------------
+Generated programmatically as real build123d solids; edge IDs are located via
+geometric queries (`find_edges`) rather than hard-coded IDs:
+
+  1. `cantilever`: 200 x 20 x 10 mm solid beam.
+     Default: al6061t6, fixed at u=0, load [0, -100] N at u=200,
+     volume_fraction=0.5, max_disp=1.5 mm, SF=2.0, min_wall=4.0 mm,
+     tool=3.0 mm, min_radius=1.5 mm, element_size=0.5 mm.
+     (Used to validate against analytical Timoshenko beam theory.)
+
+  2. `bracket`: 150 x 100 x 6 mm wall bracket with two 9 mm (r=4.5) bolt holes
+     at (12, 15) and (12, 85), plus a 5 x 20 mm load tab extending to u=155.
+     Default: al6061t6, fixed on both bolt holes, load [0, -2000] N at u=155,
+     volume_fraction=0.4, max_disp=0.2 mm, SF=2.0, min_wall=5.0 mm,
+     tool=3.0 mm, min_radius=1.5 mm, element_size=1.0 mm.
+
+  3. `robot_link`: 180 x 60 x 8 mm arm link (120 x 60 rectangle + two r=30
+     rounded ends with r=11 hub holes at +/-60 mm).
+     Default: al6061t6, fixed at left hole, load [0, -800] N at right hole,
+     volume_fraction=0.55, max_disp=0.2 mm, SF=2.0, min_wall=5.0 mm,
+     tool=3.0 mm, min_radius=1.5 mm, element_size=1.0 mm.
+
+--------------------------------------------------------------------------------
+5.4 2D Plane-Stress FEM Solver (engine/fea.py)
+--------------------------------------------------------------------------------
+Discretization (`Grid`):
+  - Regular grid of square bilinear quadrilateral (Q4) elements of side h.
+  - Grid limit: nx * ny <= 200,000 cells; at least 2x2 cells.
+  - Element is active if its centre lies inside the outer loop and outside all
+    inner hole loops (`profile.contains`).
+  - Connectivity check: uses `scipy.sparse.csgraph.connected_components` on
+    shared-face adjacency (corner-only touching is rejected).
+  - Boundary faces (count == 1) are mapped to the nearest `Edge` in the profile.
+
+Element formulation & assembly (`Model`):
+  - Bilinear Q4 in natural coords (xi, eta) in [-1, 1], CCW node ordering.
+  - Plane-stress constitutive matrix for E = 1:
+      D0 = 1/(1 - nu^2) * [[1, nu, 0], [nu, 1, 0], [0, 0, (1 - nu)/2]]
+  - 2x2 Gauss quadrature (`g = 1/sqrt(3)`): `k0 = t * sum B^T D0 B det(J)`.
+    For square elements k0 is independent of h, so a single 8x8 matrix is
+    reused across every element (`K = sum_e E_e k0`).
+  - Global stiffness assembled as COO -> CSC sparse matrix.
+  - Dirichlet BCs: all nodes on support edges have u = v = 0.
+  - Rigid-body check: builds the 3 rigid-body mode matrix (tx, ty, rotation) on
+    support nodes and requires `matrix_rank == 3`.
+  - Support and load edge sets must be disjoint.
+  - Load distribution: total force [Fx, Fy] shared equally across all mesh
+    faces on the load edge(s), half to each end node.
+  - Solve: removes fixed DOFs and solves `K_ff u = f` using SciPy SuperLU
+    (`splu`, `permc_spec="MMD_AT_PLUS_A"`, `diag_pivot_thresh=0.0`,
+    `SymmetricMode=True`).
+  - Post-processing: centroid strain/stress, von Mises
+    `sqrt(sx^2 - sx*sy + sy^2 + 3*txy^2)`, nodal support reactions
+    `R = (K U - F)_fixed`, and unit strain energy `u_e^T k0 u_e`.
+
+--------------------------------------------------------------------------------
+5.5 SIMP Topology Optimization (engine/topopt.py)
+--------------------------------------------------------------------------------
+Problem statement:
+  Minimize compliance c(x) = F^T U = sum_e E_e(rho) u_e^T k0 u_e
+  Subject to K(rho) U = F,  sum_e rho_e <= V* * N,  0 <= x_e <= 1
+
+Material interpolation:
+  E(rho) = E0 * (EMIN + rho^p * (1 - EMIN)), with EMIN = 1e-9.
+
+Passive (keep) regions (`pipeline.keep_regions`):
+  - Keep-solid margin around support edges, load edges, AND all circular holes:
+    `margin = keep_margin_mm or max(4.0, 1.2 * min_wall_mm)`.
+  - Additional user-defined keep_solid / keep_void circles or rectangles.
+  - Rejects keep_void overlapping support/load elements within 1 element h.
+  - Passive elements are forced to rho=1 (solid) or rho=0 (void) after
+    projection and have zero sensitivity.
+
+Density cone filter (`filter_matrix`):
+  - Weight `w_ej = max(0, rmin - |c_e - c_j|)` via `cKDTree`.
+  - Filter radius: `rmin = max(min_wall_mm, tool_diameter_mm, 2.0 * h)`.
+  - Boundary padding ON by default (Clausen & Andreassen 2017): divides by the
+    full interior neighbourhood weight sum so space outside the part acts as
+    void (prevents artificially thin boundary struts).
+
+Smooth Heaviside projection (`project`):
+  rho = (tanh(beta * eta) + tanh(beta * (xt - eta))) /
+        (tanh(beta * eta) + tanh(beta * (1 - eta)))
+  (with eta = 0.5 for the intermediate/manufactured field).
+
+Robust eroded/dilated formulation ON by default (Wang, Lazarov, Sigmund 2011):
+  - Evaluates compliance on the ERODED field (`ETA_ERODED = 0.7`).
+  - Constrains volume on the DILATED field (`ETA_DILATED = 0.3`), rescaling
+    the dilated volume target each iteration so the INTERMEDIATE field
+    (`ETA = 0.5`, which is actually manufactured) meets V*:
+      V_d* = V* * N * sum(rho_d) / sum(rho)
+  - Note: reported objective history is eroded-design compliance, while the
+    returned final `compliance` is evaluated on the intermediate design.
+
+Sensitivities:
+  dc/drho_e = -p * rho_e^(p-1) * E0 * (1 - EMIN) * u_e^T k0 u_e
+  Chained through `dproject` and `H^T`; zeroed on passive elements.
+  Volume sensitivities chained identically with 1 in place of dc/drho.
+
+Optimality Criteria (OC) update:
+  x_new = clip(x * sqrt(max(-dc, 0) / (lambda * max(dv, 1e-30))),
+               x - step, x + step) within [0, 1].
+  Lagrange multiplier `lambda` found by geometric bisection on [1e-20, 1e20]
+  until hi/lo <= 1 + 1e-9.
+  Adaptive per-variable move limit `step`: multiplied by 0.6 when sign of dx
+  oscillates, multiplied by 1.1 otherwise (capped at the stage move limit).
+
+Continuation schedules `(penalty p, sharpness beta, max iter, move limit)`:
+  COLD_SCHEDULE (default):
+    (1, 1, 30, 0.20), (2, 1, 30, 0.20), (3, 1, 40, 0.20), (3, 2, 40, 0.15),
+    (3, 4, 40, 0.10), (3, 8, 40, 0.08), (3, 16, 150, 0.05)   [max 370 iters]
+  SHORT_SCHEDULE (warm start):
+    (3, 2, 30, 0.15), (3, 4, 30, 0.10), (3, 8, 30, 0.08), (3, 16, 150, 0.05)
+                                                              [max 240 iters]
+
+Convergence criterion:
+  Within a stage, `max |rho_new - rho| < 0.01` after at least 5 iterations
+  (`_ >= 4`). The run is reported converged if the final stage converged.
+
+--------------------------------------------------------------------------------
+5.6 CAD Reconstruction (engine/rebuild.py)
+--------------------------------------------------------------------------------
+Goal: Keep original outer walls and bolt holes exact; approximate only newly
+cut internal/external walls.
+
+Steps:
+  1. Embed `rho` in a 2D image padded by 3 pixels on each side. Fill NaN
+     outside the part with nearest-neighbor density (`distance_transform_edt`)
+     so contours cross the CAD boundary cleanly for trimming.
+  2. Extract filled contours at level = 0.5 using `contourpy` (`OuterOffset`).
+  3. Discard loops with fewer than 6 points.
+  4. Smooth each loop with 3 passes of Laplacian-like averaging:
+     `p_i <- 0.5*p_i + 0.25*(p_{i-1} + p_{i+1})`.
+  5. Simplify with Douglas-Peucker using tolerance `0.2 * h`.
+  6. Filter out tiny interior holes whose area is < `pi * min_hole_mm^2 / 2`
+     (twice the area of a tool-sized circle; `min_hole_mm = tool_diameter_mm`),
+     counting them as `small_holes_filled`.
+  7. Build planar faces from polygonal wires and extrude along W over
+     `[-0.5, thickness + 0.5]` mm.
+  8. Boolean intersect each extruded prism with the ORIGINAL CAD solid
+     (`solid & prism`).
+  9. Discard tiny sliver pieces (volume <= 1e-3 * original solid volume), sort
+     remaining pieces by volume descending, and return the largest body along
+     with piece count, validity, volume, face count, connectivity, and
+     `small_holes_filled`.
+
+Known limitation (K-06): newly cut walls are short flat polygonal facets, not
+smooth splines or fitted lines/arcs.
+
+--------------------------------------------------------------------------------
+5.7 Independent 3D Verification (engine/verify.py, infra/ccx.Dockerfile)
+--------------------------------------------------------------------------------
+Designed to share only the CAD geometry, material constants, and load/support
+definition with the optimizer; element type, mesher, assembly, and solver are
+completely independent (verified by an automated import test).
+
+Steps:
+  1. Export solid to temporary STEP file and mesh using `netgen-mesher`
+     (`OCCGeometry.GenerateMesh(maxh=maxh)`), then call `mesh.SecondOrder()`
+     to obtain 10-node quadratic tetrahedra (C3D10) and 6-node surface triangles.
+  2. Check signed tet volume (swap nodes 1,2 if negative) and reorder mid-edge
+     nodes to match CalculiX C3D10 numbering:
+     PAIRS = [(0,1), (1,2), (2,0), (0,3), (1,3), (2,3)].
+  3. Identify support and load surface triangles: all 6 nodes within 0.02 mm of
+     the target profile edge(s) in local (u, v) AND face normal perpendicular
+     to W (|n . W| < 0.5) so cap triangles touching the edge are excluded.
+  4. Support BCs: `*BOUNDARY NFIX, 1, 3` (all 3 translational DOFs fixed on
+     support face nodes).
+  5. Consistent nodal loads on 6-node triangles for uniform traction: corner
+     nodes receive 0, each mid-side node receives (area / total_area) / 3 * F,
+     where F = Fx * U + Fy * V in global CAD coordinates.
+  6. Generate CalculiX `.inp` deck (`*STATIC`, `*ELASTIC`, `*CLOAD`, print `U`,
+     element `S`, total reaction force `RF` on `NFIX`).
+  7. Solve via Docker (`lwd-ccx`, built from `infra/ccx.Dockerfile` based on
+     `debian:bookworm-slim` + `calculix-ccx`) with `--rm -i --network none`
+     and 900 s timeout — OR via native `ccx` binary if `LWD_CCX` is set.
+  8. Parse `.dat` output for displacements, Gauss-point stresses, and total
+     reaction force. Compute 3D von Mises stress:
+       sqrt(0.5*((sx-sy)^2 + (sy-sz)^2 + (sz-sx)^2) + 3*(sxy^2 + sxz^2 + syz^2))
+  9. Stress exclusion zone: elements whose centroids are closer than
+     `max(3.0, min_wall_mm / 2)` mm to any support or load edge are excluded
+     from the primary `safety_factor` (because singularities at fixed edges and
+     sharp corners grow unboundedly under refinement). Both excluded and raw
+     peak values (`max_von_mises`, `max_von_mises_peak`, `safety_factor`,
+     `safety_factor_peak`) are reported.
+  10. Equilibrium error (`reaction_error`):
+        |reaction + applied_force - F[fixed].sum(0)| / |applied_force|
+      Recorded in output JSON, NOT currently a pass/fail gate (K-10).
+  11. Equal-mass thinner-plate baseline (`thickness_scale = ver_vol / base_vol`):
+      scales nodal W-coordinates of the original solid mesh to compare shaping
+      (topology optimization) against simply making the plate thinner.
+
+Verification mesh sizing in `pipeline.py`:
+  - Coarse mesh: `maxh = verify_mesh_mm or max(2.0, min(thickness/2, min_wall/1.5))`.
+  - Fine mesh:   `0.65 * maxh`.
+  - Thinner plate: `maxh` with `thickness_scale = optimized_vol / original_vol`.
+
+--------------------------------------------------------------------------------
+5.8 Manufacturing Checks (engine/manufacturing.py)
+--------------------------------------------------------------------------------
+Evaluated on the extracted 2D profile of the REBUILT solid, rasterized at
+resolution `res = max(0.1, min(0.25, min(min_wall, tool_diameter) / 12))` mm
+(grid capped at 12,000,000 pixels). Uses Euclidean distance transforms
+(`distance_transform_edt`) for morphological opening and closing:
+
+  1. Single connected piece:
+     Pass if rebuild `pieces == 1`, else fail.
+  2. Minimum wall width (`min_wall_mm`):
+     Morphological opening with radius `r = wall / 2`. Blobs of removed material
+     with area > `0.6 * r^2` fail (convex 90-degree corners naturally lose
+     0.215 * r^2 and are ignored).
+  3. Slot and opening width / tool or kerf (`tool_diameter_mm`):
+     Morphological closing with radius `r = tool / 2`. Filled gap blobs with
+     area > `0.6 * r^2` fail.
+  4. Inside corner radius (`min_radius_mm`):
+     Morphological closing with radius `radius` (`min_area = max(0.1*r^2, 6*res^2)`).
+     Violations already present in the ORIGINAL input CAD are reported
+     separately as `warning` ("Inside corner radius (input CAD)"), while new
+     tight corners/gaps introduced by optimization fail ("Inside corner radius
+     (new cuts)").
+  5. Always explicitly marked `not checked`:
+     Buckling, Fatigue, Vibration (modal), Bolted-joint contact,
+     Out-of-plane loads.
+
+--------------------------------------------------------------------------------
+5.9 Orchestration & Volume Search (engine/pipeline.py)
+--------------------------------------------------------------------------------
+Pass/fail limits evaluated after verification (all on the FINE mesh):
+  - Maximum displacement <= `max_displacement_mm`.
+  - Safety factor (outside exclusion zone) >= `safety_factor`.
+  - Mesh refinement displacement change < 2% (0.02) between coarse and fine.
+    (Note: this is a two-mesh check, NOT a full convergence study, and does not
+    apply to peak stress.)
+  - Optimizer converged (last stage max |drho| < 0.01).
+  - Density model vs rebuilt CAD compliance gap < 10% (0.10).
+
+Overall run verdict:
+  - `"Independently verified"` ONLY if zero limits and zero checks have
+    status `"fail"`.
+  - Otherwise `"Checks failed"`, listing every failed check name.
+
+Lightest-design search (`run_search`, default `trials=4`):
+  Bisects `volume_fraction` over `[0.15, 0.85]`, starting from the user's
+  configured `volume_fraction`. Each passing trial lowers `hi`; each failing
+  or infeasible trial raises `lo`. Copies the best passing trial (or last
+  feasible trial if none passed) into the main run directory, removes temp
+  `trial{k}` folders, and attaches `result["search"] = {"trials": ...,
+  "found_passing_design": bool}`.
+
+--------------------------------------------------------------------------------
+5.10 PDF Engineering Report (engine/report.py)
+--------------------------------------------------------------------------------
+Generated with ReportLab (A4) and matplotlib (Agg backend, 160 dpi PNG embeds):
+  - Title and non-certification disclaimer.
+  - Inputs table (material properties + source caveat, supports, loads, limits,
+    manufacturing parameters, element size and count).
+  - CalculiX 3D verification table (original solid, thinner plate of same mass,
+    optimized part) with exclusion-zone note and peak stress in brackets.
+  - Status verdict, mass saving %, full limits + manufacturing checks table.
+  - 2D field plots: optimized density (greyscale), original von Mises stress
+    (turbo), optimized von Mises stress (turbo).
+  - Convergence plot (objective compliance vs iteration, with explanation of
+    continuation jumps and eroded-design compliance).
+  - Volume search table (if mode='search').
+  - Assumptions and limitations paragraph + software versions footer.
+  - Note (K-09): PDF does NOT yet disclose AI warm-start usage.
+
+
+================================================================================
+6. BACKEND SERVICE, DATABASE & WORKER (api/, worker/, run_app.py)
+================================================================================
+
+--------------------------------------------------------------------------------
+6.1 Startup & Host Security
+--------------------------------------------------------------------------------
+`run_app.py` reads `LWD_PORT` (default 8000), spawns `python -m worker.main`,
+and starts Uvicorn on `127.0.0.1`. FastAPI applies `TrustedHostMiddleware`
+allowing only `127.0.0.1`, `localhost`, and `testserver` (mitigates DNS
+rebinding). There is NO authentication.
+
+--------------------------------------------------------------------------------
+6.2 SQLite Schema & Storage Layout (api/store.py)
+--------------------------------------------------------------------------------
+Database path: `<LWD_DATA>/app.db` (default `data/app/app.db`).
+WAL mode enabled; foreign keys ON; timeout 30 s.
+No migration system exists yet (`CREATE TABLE IF NOT EXISTS` only; K-14).
+
+Tables:
+  - `projects`   : id, name, created
+  - `geometries` : id, project_id (-> projects), name, path (ABSOLUTE — K-03),
+                   sha256, profile (JSON), created
+  - `setups`     : id, geometry_id (-> geometries), settings (JSON), created
+  - `runs`       : id, setup_id (-> setups), mode, status, stage, progress
+                   (JSON), error, cancel (0/1), created, finished
+
+Values:
+  - `mode`  : baseline | optimize | search | optimize_ai
+  - `status`: queued -> running -> done | failed | cancelled
+  - `stage` : queued | mesh | baseline | optimize | rebuild | verify | checks |
+              trial | report | done
+
+File layout under `data/app/`:
+  - `app.db`
+  - `geometry/<uuid>.step`
+  - `runs/<run_id>/`:
+      result.json, fields_baseline.npz, fields_optimized.npz,
+      mesh_original.npz, mesh_optimized.npz, live_density.npy,
+      optimized.step, optimized.stl, report.pdf
+
+--------------------------------------------------------------------------------
+6.3 HTTP API Endpoints (api/app.py)
+--------------------------------------------------------------------------------
+Interactive OpenAPI docs available at `/docs` when running.
+Errors return JSON `{"detail": ...}` (404 missing, 409 no AI model, 413 >20 MB,
+422 validation error).
+
+  GET  /api/health                        -> {ok, calculix, ai_model}
+                                             (NOTE K-04: only checks Docker!)
+  GET  /api/materials                     -> MATERIALS dict
+  GET  /api/benchmarks                    -> ["cantilever","bracket","robot_link"]
+  GET  /api/projects                      -> list projects (newest first)
+  POST /api/projects                      -> 201 {id}
+  POST /api/projects/{pid}/benchmark/{n}  -> 201 geometry + default_setup
+  POST /api/projects/{pid}/geometry       -> 201 geometry (multipart STEP <=20MB)
+  PUT  /api/projects/{pid}/setup          -> {id, elements, keep_solid_fraction}
+  POST /api/projects/{pid}/runs           -> 202 {id}
+  GET  /api/runs                          -> last 30 runs summary
+  GET  /api/runs/{id}                     -> run status/progress (+ result if done)
+  GET  /api/runs/{id}/setup               -> saved settings + geometry profile
+  GET  /api/runs/{id}/events              -> SSE stream (exists; unused by UI)
+  POST /api/runs/{id}/cancel              -> {ok: true}
+  GET  /api/runs/{id}/fields/{state}      -> live | baseline | optimized arrays
+  GET  /api/runs/{id}/grid                -> {centres, h}
+  GET  /api/runs/{id}/mesh/{which}        -> original | optimized surface mesh + U
+  GET  /api/runs/{id}/exports/{fmt}       -> step | stl | pdf download (done only)
+
+Built frontend (`web/dist/`) is mounted at `/` if the directory exists.
+
+--------------------------------------------------------------------------------
+6.4 API Settings Object & Validation Ranges
+--------------------------------------------------------------------------------
+Pydantic uses `extra="forbid"` and `allow_inf_nan=False`.
+
+  material             : key from /api/materials
+  supports             : list[int] (profile edge IDs)
+  loads                : list[{edges: list[int], force: [Fx, Fy]}] (N, local U,V)
+  volume_fraction      : 0.05 to 0.95 (also must satisfy keep-region bounds)
+  max_displacement_mm  : 1e-4 to 1000
+  safety_factor        : 1.0 to 20.0
+  min_wall_mm          : 0.5 to 100
+  tool_diameter_mm     : 0.1 to 100
+  min_radius_mm        : 0.1 to 50
+  element_size_mm      : 0.2 to 20 (grid capped at 200,000 cells)
+  keep_solid / keep_void: list of {type: "circle", u, v, r} or
+                          {type: "rect", u0, v0, u1, v1}
+
+Note: `engine/pipeline.py` also accepts internal keys (`keep_margin_mm`,
+`filter_radius_mm`, `robust`, `boundary_padding`, `verify_mesh_mm`,
+`stress_exclusion_mm`) which the HTTP API intentionally rejects.
+
+--------------------------------------------------------------------------------
+6.5 result.json Contents
+--------------------------------------------------------------------------------
+Always present:
+  mode, setup, material, grid{elements, h}, original{predicted_2d, verified},
+  versions{engine, python, numpy, scipy}, seconds.
+
+Added for optimization runs:
+  optimization{compliance, iterations, converged, volume_fraction, seconds,
+               history, filter_radius_mm, gray_fraction},
+  rebuild{pieces, valid, volume, faces, connected, small_holes_filled},
+  optimized{verified, coarse},
+  thinned_plate{verified, thickness_mm},
+  mass_saving, limits[], checks[], status{label, failed}.
+
+Added optionally:
+  search{trials, found_passing_design}   (mode == "search")
+  warm_start{used}                       (mode == "optimize_ai")
+
+Each `verified` block contains:
+  nodes, elements, maxh, compliance, max_displacement, max_von_mises,
+  max_von_mises_peak, safety_factor, safety_factor_peak, stress_exclusion_mm,
+  reaction_error, volume, mass_kg.
+
+--------------------------------------------------------------------------------
+6.6 Worker Execution (worker/main.py)
+--------------------------------------------------------------------------------
+Polls SQLite every 0.7 s (`POLL_S = 0.7`). Updates `stage` / `progress` at most
+every 0.5 s (except `trial` stage changes and `data is None`). Writes
+`live_density.npy` at most every 1.0 s atomically via `live_density.tmp.npy`
+rename (ignoring transient Windows `PermissionError` if the API is reading it).
+
+
+================================================================================
+7. FRONTEND WEB APPLICATION (web/)
+================================================================================
+
+Built with React 19.3, Vite 8.4, three.js 0.188, @react-three/fiber 9.8, and
+@react-three/drei 10.7. No external CSS framework or state-management library
+(pure React state + CSS).
+
+Three-column workspace layout (`App.jsx`):
+  - Header: title, scope reminder ("Flat aluminium and steel parts · in-plane
+    loads · mm, N, MPa"), and CalculiX readiness badge.
+  - Left sidebar (workflow steps 1-5 + history):
+      1. Geometry: quick buttons for Cantilever, Wall bracket, Robot link, plus
+         Upload STEP (`.step,.stp`).
+      2. Material: dropdown showing E, nu, rho, yield, and handbook caveat.
+      3. Supports and loads: select faces in viewport or dropdown; toggle
+         support, add to load, create new load; edit Fx (N), Fy (N).
+      4. Limits and manufacturing: numeric inputs for all 7 parameters + UI to
+         add/remove keep-solid and keep-empty CIRCLES (rect not exposed in UI).
+      5. Run: "Optimize and verify", "Analyse solid part only", "Find lightest
+         passing design", and (hidden unless model exists) "Optimize with AI
+         warm start (experimental)".
+      Previous runs dropdown (last 30 runs; loads setup, geometry, and outputs).
+  - Center viewport (`Viewer.jsx`) + navigation tabs:
+      * Setup: extruded 3D solid, clickable side faces (blue=support,
+        orange=load, purple=selected) with invisible wider click strips so thin
+        faces are easy to pick head-on, and 3D orange force arrows.
+      * 3D mesh: original / optimized: CalculiX surface triangulation colored by
+        displacement magnitude with interactive deformation slider (0x to 300x)
+        and mesh wireframe toggle.
+      * Compare: original on the left, optimized on the right, shared color
+        scale and deformation exaggeration.
+      * Material and fields: instanced box mesh displaying 2D element fields
+        (density, strain energy density, von Mises stress, displacement,
+        largest strain component) for Original or Optimized state, with "Hide
+        removed material" toggle (automatically hides rho < 0.5 for non-density
+        optimized fields). Supports live view during optimization.
+      * Bottom bar: error banner, run status + stage + iteration/trial info +
+        Cancel button, and inline SVG convergence chart (`Convergence`).
+  - Right sidebar (`Results.jsx`):
+      * Verdict banner ("Independently verified" or "Checks failed").
+      * Headline mass-saving percentage.
+      * AI warm-start disclosure note (if applicable).
+      * CalculiX comparison table (Original solid, Thinner plate same mass,
+        Optimized) with mass, compliance, displacement, von Mises, peak, SF.
+      * Volume search summary (if search mode).
+      * 2D optimizer summary explicitly distinguished from 3D result.
+      * Full limits + manufacturing checks list with status badges
+        (`pass`, `fail`, `warning`, `not checked`).
+      * Download buttons: PDF report, STEP, STL.
+
+Color scales (`colors.js`):
+  - Results: 7-stop turbo-like ramp from dark indigo (0) -> blue -> cyan ->
+    green -> yellow -> orange -> dark red (1).
+  - Density: pink (`#eed1cc`) for rho < 0.1 (removal candidate), amber
+    (`#eba324`) for 0.1 <= rho < 0.9 (uncertain), slate (`#475369`) for
+    rho >= 0.9 (kept).
+
+Important bug in Viewer (K-01):
+  `mesh` API endpoint returns global CAD coordinates, while `Viewer.jsx`
+  assumes the local (u, v, w) coordinate frame. For parts drawn outside the
+  global XY plane, Setup/Field views render in (u, v, w) while 3D Mesh and
+  Compare views render rotated/misplaced. Numbers and exported STEP/STL are
+  unaffected.
+
+
+================================================================================
+8. EXPERIMENTAL AI / ML WARM-START COMPONENT (ml/)
+================================================================================
+
+STATUS: CODE ONLY. NEVER TRAINED. NO MODEL EXISTS. NO AI CLAIM CAN BE MADE.
+The owner explicitly chose to skip the AI experiment on 2027-01-01.
+The web UI hides the AI button while `ml/model/warmstart.pt` is absent, and
+`POST /api/projects/{pid}/runs` with `mode='optimize_ai'` returns HTTP 409.
+
+Intended role (Decision D10):
+  AI may ONLY propose a starting density field `x0` so the physics optimizer
+  needs fewer iterations (using SHORT_SCHEDULE). Physics always runs, rebuilds,
+  verifies in CalculiX, and checks all limits. AI output is never exported
+  directly or claimed to be safe.
+
+Synthetic problem families (`ml/problems.py`, 1 cell = 1 mm, rmin = 3.0 mm):
+  - Training families (`TRAIN_FAMILIES`): `cantilever`, `bridge`, `hole_bracket`.
+  - Unseen test families (`UNSEEN_FAMILIES`): `l_bracket`, `link` (never seen
+    in training, to test generalization).
+
+Fixed-size canvas encoding (`ml/common.py`, 64 x 128 grid, 8 channels):
+  Ch 0: binary part mask (1 inside, 0 outside)
+  Ch 1: keep-solid passive mask
+  Ch 2: fixed-support element mask
+  Ch 3: normalized Fx load channel (extreme nodal force per element)
+  Ch 4: normalized Fy load channel
+  Ch 5: target volume fraction `vf`
+  Ch 6: log-scaled strain energy of a single cheap uniform-density p=1 solve
+  Ch 7: downscale factor `min(s, 4) / 4` (for parts larger than 64x128)
+
+Model architecture (`ml/model.py`):
+  4-level U-Net (`base=24`, channel widths 24 -> 48 -> 96 -> 96), each block
+  having two 3x3 convs + GroupNorm(8) + SiLU, MaxPool2d(2) downsampling,
+  nearest-neighbor upsampling, skip concatenations, and a 1x1 logit head.
+
+Training (`ml/train.py`):
+  - Ensemble of 3 U-Nets (default `--members 3`, `--epochs 24`, batch=32).
+  - 90/10 train/val split with fixed seed 0.
+  - Masked BCE-with-logits loss (masked to part interior, Ch 0).
+  - Vertical mirror data augmentation (flips image vertically and negates Fy).
+  - AdamW (lr=2e-3, weight_decay=1e-4) + OneCycleLR (max_lr=3e-3).
+  - Saves best validation checkpoint per ensemble member to
+    `ml/model/warmstart.pt` and curves to `ml/model/training_curves.json`.
+
+Inference & safety gate (`ml/warmstart.py`):
+  - Runs ensemble with sigmoid, averages predictions.
+  - Computes mean per-pixel ensemble std across the part mask.
+  - If disagreement > `DISAGREEMENT_LIMIT = 0.12`, returns `None` and the
+    worker falls back to a standard cold start (recording `warm_start.used=False`).
+
+Evaluation script (`ml/evaluate.py`):
+  Compares 4 strategies on new seeds across trained + unseen families plus the
+  3 real application benchmark parts:
+    1. Cold start, full schedule (application default)
+    2. Uniform start, short schedule (no-AI control)
+    3. Nearest training case, short schedule (retrieval baseline)
+    4. U-Net ensemble, short schedule
+  Keep rule encoded in script (on unseen families): >= 30% fewer iterations,
+  95th-percentile compliance gap <= 5%, 0 disconnected designs, and clearly
+  better than the no-AI short-schedule control.
+
+Experiment log (`docs/AI_EXPERIMENT_LOG.md`):
+  - EXP-000 (2027-01-01): `python -m ml.generate --train 2400 --workers 12`
+    on i7-12700; stopped after >= 500 cases; NOTHING saved.
+  - SMOKE-001 (2027-01-01): code smoke check only (6 cases, 1 model, 1 epoch,
+    outputs discarded). Verified code executes end-to-end. Performance:
+    NOT MEASURED.
+
+AI gaps noted (K-09): generator saves only at the end (no checkpointing);
+evaluation lacks wall-clock gate, 3D verification checks, and confidence
+intervals; no model versioning; PDF report omits AI warm-start disclosure.
+
+
+================================================================================
+9. VALIDATION, REFERENCE CHECKS & BENCHMARK RESULTS
+================================================================================
+
+All numbers below are taken directly from `benchmarks/RESULTS.md`,
+`docs/VALIDATION_AND_BENCHMARKS.md`, and `demo/DEMO_GUIDE.md` in the repository.
+(NOT re-run during the writing of this document.)
+
+--------------------------------------------------------------------------------
+9.1 Analytical & Reference Solver Checks
+--------------------------------------------------------------------------------
+  Reference                               Expected      Actual / Status
+  --------------------------------------  ------------  ------------------------
+  Timoshenko cantilever tip deflection    0.5851 mm     2D: 0.5854 mm (0.06% err)
+  MBB beam (88-line literature value*)    218.8 +/- 2%  passes (test_topopt.py)
+  Uniaxial bar in CalculiX                exact         disp <1e-3, stress <1e-2
+  2D solver vs CalculiX (solid parts)     within 5%     0.36%, 0.07%, 2.27%
+  SIMP gradients vs central finite diff   rel < 1e-4    passes (test_topopt.py)
+
+  *Reported by re-implementations, not checked against a primary paper.
+
+--------------------------------------------------------------------------------
+9.2 End-to-End Benchmark Results (CalculiX C3D10 fine/verification values)
+--------------------------------------------------------------------------------
+
+1) CANTILEVER (200 x 20 x 10 mm, 100 N down, limit 1.5 mm, min wall 4.0 mm)
+   - Original solid : 108.0 g | 58.17 N*mm | 0.5833 mm | 28.2 MPa | SF 9.79
+   - Thinner plate  :  56.0 g | 112.35 N*mm| 1.1267 mm | 55.3 MPa | SF 4.99
+   - Optimized      :  56.0 g | 100.00 N*mm| 1.0011 mm | 74.2 MPa | SF 3.72
+   - Mass saving 48.2%; 126 iters; optimizer 33 s; total job 82 s.
+   - 2D vs CalculiX (solid): 0.5854 vs 0.5833 mm (0.36% apart).
+   - Mesh change: 0.30% (<2% pass). Compliance gap: 5.64% (<10% pass).
+   - STATUS: **Checks failed** — Minimum wall width: 18 thin regions, largest
+     45.6 mm^2 (limit 4.0 mm). (Tracked as K-05; intentionally NOT tuned away.)
+
+2) WALL BRACKET (150 x 100 x 6 mm, 2000 N down, limit 0.2 mm, min wall 5.0 mm)
+   - Original solid : 242.6 g | 184.20 N*mm| 0.0940 mm | 64.6 MPa | SF 4.27
+   - Thinner plate  :  97.6 g | 458.19 N*mm| 0.2338 mm | 160.5 MPa| SF 1.72
+   - Optimized      :  97.6 g | 370.72 N*mm| 0.1873 mm | 57.4 MPa | SF 4.81
+   - Mass saving 59.8%; 248 iters; optimizer 64 s; total job 89 s.
+   - 2D vs CalculiX (solid): 0.0941 vs 0.0940 mm (0.07% apart).
+   - Mesh change: 0.12% (<2% pass). Compliance gap: 3.70% (<10% pass).
+   - Warning: 2 sharp inside corners already present in the input CAD.
+   - STATUS: **Independently verified** (all automated checks passed).
+   - Note: Because Netgen meshes vary slightly run-to-run, observed bracket
+     safety factor varied between 4.69 and 4.81.
+
+3) ROBOT LINK (180 x 60 x 8 mm, 800 N down, limit 0.2 mm, min wall 5.0 mm)
+   - Original solid : 200.3 g | 63.27 N*mm | 0.1036 mm | 22.9 MPa | SF 12.03
+   - Thinner plate  : 111.5 g | 113.61 N*mm| 0.1860 mm | 41.2 MPa | SF 6.70
+   - Optimized      : 111.4 g | 89.44 N*mm | 0.1319 mm | 29.7 MPa | SF 9.30
+   - Mass saving 44.4%; 223 iters; optimizer 26 s; total job 49 s.
+   - 2D vs CalculiX (solid): 0.1013 vs 0.1036 mm (2.27% apart).
+   - Mesh change: 0.12% (<2% pass). Compliance gap: 2.46% (<10% pass).
+   - STATUS: **Independently verified** (all automated checks passed).
+
+Extra Demo (demo/make_demos.py, not in benchmarks/run.py):
+  - TWO-FOOT BEAM (160 x 60 x 6 mm, 3000 N down, limit 0.2 mm):
+    160.4 g -> 64.3 g (60% lighter), max disp 0.041 mm, passes automated checks.
+
+What shaping vs. thinning shows (Wall Bracket example):
+  At the exact same 97.6 g mass, a uniformly thinner plate deflects 0.2338 mm
+  (fails 0.2 mm limit) with SF 1.72 (fails SF 2.0), whereas the topology-
+  optimized bracket deflects 0.1873 mm with SF 4.81 — both passing.
+
+--------------------------------------------------------------------------------
+9.3 Previous Author's Self-Assessed Readiness (Subjective, out of 10)
+--------------------------------------------------------------------------------
+  Engineering correctness : 7     Frontend              : 7
+  Optimization quality    : 6     Test coverage         : 7 (73% no-Docker)
+  CAD functionality       : 5     Overall prototype     : 6
+  Independent verification: 8     AI performance        : 0 (not run)
+
+  (Explicitly noted in repo docs as judgement, NOT objective measurement.)
+
+
+================================================================================
+10. TESTING STRATEGY & GAPS
+================================================================================
+
+Run full suite:          `.venv\Scripts\python.exe -m pytest`
+Run without Docker/ccx:  `.venv\Scripts\python.exe -m pytest -m "not ccx"`
+Coverage command:        `.venv\Scripts\python.exe -m pytest --cov=engine --cov=api --cov=worker`
+
+Test files:
+  - `test_fea.py`                  : element modes, patch test, equilibrium,
+                                     Timoshenko, refinement, scikit-fem ref, BCs.
+  - `test_topopt.py`               : FD gradients, filter, volume, convergence,
+                                     reproducibility, MBB beam reference.
+  - `test_geometry.py`             : STEP round trip, frames, rejections, rebuild.
+  - `test_manufacturing.py`        : wall, slot, corner, disconnection.
+  - `test_verify.py`               : exact bar, 2D vs CalculiX, verify/fea
+                                     independence test, full pipeline.
+  - `test_failures.py`             : missing solver, bad load, cancel, failed
+                                     limit, lightest-design search.
+  - `test_api.py`                  : endpoint validation, upload, cancel, run.
+  - `test_frontend_integration.py` : runs `web/test/integration.mjs` vs server.
+  - `test_ui.py`                   : Playwright browser E2E (upload, cancel,
+                                     run, views, downloads, reload, narrow UI).
+
+Known testing gaps:
+  - No unit/integration tests for `ml/`.
+  - No rotated-part test through API or UI (why K-01 slipped through).
+  - PDF contents are not asserted in tests.
+  - Untested on Linux and macOS.
+  - No load, fuzz, or security testing.
+  - No external commercial-solver or physical-test validation.
+
+
+================================================================================
+11. TECHNOLOGY STACK, DEPENDENCIES & LICENSES
+================================================================================
+
+Pinned Python runtime (`requirements.txt`):
+  numpy==2.6.0, scipy==1.18.1, contourpy==1.4.0, matplotlib==3.11.2,
+  build123d==0.15.0 (Open CASCADE), netgen-mesher==6.2.2608,
+  fastapi==0.170.9, uvicorn==0.58.0, python-multipart==0.0.37,
+  pydantic==2.14.4, reportlab==5.2.0, plus stdlib sqlite3.
+
+Pinned Python dev/test (`requirements-dev.txt`):
+  pytest==9.2.0, pytest-cov==7.1.0, httpx==0.29.0, scikit-fem==13.1.0,
+  playwright==1.66.1.
+
+Optional AI (`requirements-ai.txt`):
+  torch==2.16.0 (CPU wheel).
+
+Frontend (`web/package.json`):
+  react ^19.3.1, react-dom ^19.3.1, three ^0.188.0,
+  @react-three/fiber ^9.8.2, @react-three/drei ^10.7.9,
+  vite ^8.4.6, @vitejs/plugin-react ^6.4.0.
+
+External solver container (`infra/ccx.Dockerfile`):
+  Debian bookworm-slim + `calculix-ccx` (GPL-2.0-or-later).
+
+License review highlights (`docs/DEPENDENCY_LICENSES.md` — NOT legal advice):
+  - CalculiX (GPL): kept as a separate program invoked over stdin in Docker to
+    maintain license separation; shipping the image requires meeting GPL source
+    offer terms for CalculiX itself.
+  - netgen-mesher (LGPL-2.1-only), netgen_occt (LGPLv2+), Open CASCADE / nanocct
+    (Apache-2.0 + LGPL-2.1 with OCCT exception + bundled libs): must stay
+    replaceable with proper license texts and source/offer obligations.
+  - MPL-2.0: certifi (runtime), lightningcss (npm build-time only).
+  - Undeclared metadata needing upstream verification: `ocpsvg` (0.8.0),
+    `webgl-constants` (1.1.1).
+  - Excluded deliberately: Gmsh (GPL), mmapy (GPL-3), Fusion 360 Gallery
+    dataset (non-commercial).
+  - Repository itself has NO LICENSE file yet (owner decision pending).
+
+
+================================================================================
+12. SECURITY, PRIVACY & DEPLOYMENT POSTURE
+================================================================================
+
+Current local-only safeguards:
+  - Bound exclusively to `127.0.0.1` in `run_app.py`.
+  - `TrustedHostMiddleware` restricts Host header to 127.0.0.1, localhost,
+    testserver (DNS-rebinding protection).
+  - Upload cap 20 MB, UUID random filenames (client filename never used as a
+    filesystem path), `ISO-10303-21` header check.
+  - CalculiX runs in Docker with `--network none` and NO mounted host folders.
+  - Zero data sent to external services.
+
+Current security/privacy gaps (DO NOT expose to a network as-is):
+  - No authentication, authorization, TLS, rate limiting, or audit logging.
+  - Open CASCADE STEP parsing runs in-process inside API and worker with no
+    sandbox, timeout, or memory limit (K-08).
+  - No delete or retention feature for uploaded CAD or results (K-07); delete
+    `data/app` manually to wipe all data.
+  - Customer CAD must never be committed, shared externally, or used for AI
+    training without explicit written permission.
+  - PDF reports embed geometry visuals and inputs — treat as confidential.
+
+Planned future deployment phases (none started; require approval):
+  1. Packaging: pinned container with native `ccx`, CI, legal license review.
+  2. Single-tenant pilot: auth, TLS reverse proxy, host config, deletion/
+     retention, backups, job timeouts, isolated STEP parsing.
+  3. Multi-user service (only if demanded): PostgreSQL + migrations, object
+     storage, multi-worker queue, tenant isolation, audit log, liability terms.
+
+
+================================================================================
+13. KNOWN ISSUES (K-01 TO K-14) & RISKS
+================================================================================
+
+  ID    Sev     Issue
+  ----  ------  --------------------------------------------------------------
+  K-01  High    3D mesh and Compare views render wrongly for parts not in the
+                XY plane (API returns global CAD coords; viewer assumes local
+                u,v,w). Numbers and STEP/STL exports are unaffected.
+  K-02  High    Load Fx, Fy are in part-local (U,V) axes, not global CAD axes,
+                and the UI does not indicate this.
+  K-03  Medium  `geometries.path` is stored as an absolute path; moving the
+                repo/data folder breaks new runs and live grid for old parts.
+  K-04  Medium  With native `LWD_CCX`, `/api/health` still reports CalculiX
+                unavailable because it only checks for the Docker image.
+  K-05  Medium  Cantilever sample fails minimum wall width (18 thin regions,
+                limit 4.0 mm).
+  K-06  Medium  Newly cut walls in rebuilt STEP are short flat facets (no
+                fitted lines/arcs/splines).
+  K-07  Medium  No delete or retention endpoints/UI for uploaded CAD and runs.
+  K-08  Medium  STEP parsing runs in the API process with no time/memory limit.
+  K-09  Medium  AI module: generator saves only at end; evaluation lacks wall-
+                clock gate, 3D checks, and intervals; no model versioning;
+                PDF omits AI disclosure.
+  K-10  Low     Equilibrium error (`reaction_error`) is recorded but not a
+                pass/fail gate.
+  K-11  Low     Terse 422 error for malformed keep region (`'r'`).
+  K-12  Low     Cancel waits for any active CalculiX solve to finish.
+  K-13  Low     Trial number disappears from UI status line during search
+                iterations (spotted in code, not yet reproduced).
+  K-14  Low     No database schema migration mechanism.
+
+Project-level risks:
+  - Outputs could be mistaken for safety certification.
+  - Zero physical or external commercial-solver validation.
+  - Tested on Windows 11 only.
+  - LGPL/GPL/MPL dependency obligations require legal review before distribution.
+  - No user/market validation performed.
+
+
+================================================================================
+14. KEY DESIGN DECISIONS & OPEN DECISIONS
+================================================================================
+
+Recorded decisions (`docs/DECISIONS.md`):
+  D1   2.5D prismatic scope, in-plane loads (agreed with owner).
+  D2   Own Q4 plane-stress solver (speed & exact sensitivities; scikit-fem used
+       only as a test reference).
+  D3   SIMP with OC update (rejected GPL-3 `mmapy`; OC handles 1 constraint).
+  D4   Robust eroded/dilated formulation + boundary padding (plain filter left
+       members below minimum wall width).
+  D5   Independent verification via Netgen + CalculiX (rejected reusing own
+       solver and GPL Gmsh).
+  D6   CalculiX run as separate program over stdin (license separation, no
+       volume mounts).
+  D7   Rebuild = original solid intersected with extruded contours (keeps
+       original outer walls and holes exact).
+  D8   SQLite + single worker process (simple local prototype).
+  D9   UI polling over SSE (SSE endpoint exists as an unused alternative).
+  D10  AI proposes only a starting design; physics always decides.
+  D11  Failing checks are reported honestly, never tuned away.
+
+Open decisions requiring the owner's call:
+  1. Optimizer choice for stress/displacement constraints (implement MMA from
+     literature vs. permissive library).
+  2. Whether to ever train the AI warm start (skipped on 2027-01-01).
+  3. Smooth CAD reconstruction approach (fitted lines/arcs vs. splines).
+  4. Project license + legal review of LGPL/GPL components before distribution.
+  5. Which commercial FEA solver or physical test rig to validate against.
+
+
+================================================================================
+15. TASK QUEUE & DEVELOPMENT GOVERNANCE
+================================================================================
+
+Next task queue (`docs/AGENT_TASK_QUEUE.md`, next item: T-01):
+  P0: T-01 Fix 3D mesh views for rotated parts (K-01)
+      T-02 Make force directions unambiguous (K-02; depends on T-01)
+      T-03 Health check honours native LWD_CCX (K-04)
+      T-04 Portable data folder + DB migrations (K-03, K-14)
+  P1: T-05 Cantilever meets minimum wall width (K-05)
+      T-06 Smooth lines/arcs in rebuilt CAD (K-06; depends on T-05)
+      T-07 Stronger STEP validation and interoperability
+      T-08 Mesh convergence study and equilibrium gate (K-10)
+      T-09 Delete projects and runs (K-07; depends on T-04)
+      T-10 Isolate STEP parsing (K-08)
+      T-11 External engineering validation [blocked: owner]
+  P2: T-12 Multiple load cases in 2D [blocked: owner decision]
+      T-13 Robust AI dataset generation (K-09)
+      T-14 Complete AI evaluation (K-09; depends on T-13)
+      T-15 Model versioning and AI disclosure (K-09)
+      T-18 CI and clean-machine support [blocked: owner approval]
+  P3: T-16 Run warm-start experiment [blocked: owner approval]
+      T-17 Stress/displacement constraints in optimizer [blocked: owner, T-08]
+      T-19 Interface polish (K-11, K-13; depends on T-01)
+
+Mandatory rules (`AGENTS.md`):
+  - Audit existing code and read relevant docs before making changes.
+  - Keep engineering math in `engine/`; keep verification independent.
+  - Never invent features, numbers, or test results; mark unrun items clearly.
+  - Never weaken/delete tests or relax engineering limits to make checks pass.
+  - Never without owner permission: push/merge to `main`, deploy/expose
+    publicly, change repo visibility, incur costs, start AI training, use or
+    upload customer CAD externally, delete data, or widen scope to general 3D.
+
+
+================================================================================
+16. SETUP, COMMANDS & ENVIRONMENT VARIABLES
+================================================================================
+
+Prerequisites (per `docs/ENVIRONMENT_SETUP.md`):
+  - Python 3.12 (tested version; note local machine currently has Python 3.13)
+  - Node.js 20.19+ or 22.12+ (Vite 8 requirement)
+  - Docker Desktop (running) to build/run `lwd-ccx`, OR a native `ccx` binary
+  - Git (recommended: `git config core.longpaths true` on Windows)
+  - Microsoft Edge or Chrome (for Playwright UI test)
+
+PowerShell commands from repository root:
+  python -m venv .venv
+  .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+  npm ci --prefix web
+  npm run build --prefix web
+  docker build -t lwd-ccx -f infra/ccx.Dockerfile infra
+  .venv\Scripts\python.exe run_app.py
+  # Open http://127.0.0.1:8000
+
+Tests & utilities:
+  .venv\Scripts\python.exe -m pytest
+  .venv\Scripts\python.exe -m pytest -m "not ccx"
+  .venv\Scripts\python.exe benchmarks\run.py
+  .venv\Scripts\python.exe demo\make_demos.py
+  .venv\Scripts\python.exe scripts\licenses.py
+
+Environment variables:
+  LWD_PORT       Default: 8000          HTTP server port for run_app.py
+  LWD_DATA       Default: data/app      Directory for app.db and run files
+  LWD_CCX        Default: unset         Path to native ccx binary (replaces Docker)
+  LWD_CCX_IMAGE  Default: lwd-ccx       Docker image name for CalculiX
+  LWD_SHOTS      Default: unset         Output directory for browser-test screenshots
+
+
+================================================================================
+17. LOCAL WORKSPACE OBSERVATIONS (2027-01-01)
+================================================================================
+
+Observed directly on disk during this session:
+  - `.venv\`, `web\node_modules\`, and `web\dist\` are present in the
+    workspace (note: `.venv` appears to contain Python 3.13 artifacts).
+  - `data\app\app.db` and two STEP files in `data\app\geometry\` are present.
+  - No `ml\model\warmstart.pt` exists, so AI mode is disabled.
+  - System tools earlier detected: Python 3.13, Node v24.13.0, npm, Docker CLI.
+
+NOT RUN during this session (do not assume passing on this machine yet):
+  - `run_app.py` was NOT started.
+  - `pytest` was NOT executed.
+  - `docker info` / `lwd-ccx` image presence was NOT verified.
+  - `benchmarks/run.py` and `demo/make_demos.py` were NOT executed.
+  - Python 3.13 compatibility with all pinned packages was NOT tested.
+
+================================================================================
+END OF FILE
+================================================================================
