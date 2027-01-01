@@ -410,6 +410,11 @@ export default function App() {
               </div>
             )}
             {result.mass_saving != null && <p className="headline">{(result.mass_saving * 100).toFixed(1)}% lighter</p>}
+            {result.warm_start && (
+              <p><small>{result.warm_start.used
+                ? 'Experimental: started from an AI prediction, then optimized and verified by the same physics as any run.'
+                : 'AI warm start was not used (the models disagreed), so this is a normal run.'}</small></p>
+            )}
             <Comparison result={result} />
             {result.search && (
               <p><small>Volume search: {result.search.trials.map((t) => `${t.volume_fraction.toFixed(2)} ${t.passed ? 'passed' : 'failed'}`).join(', ')}</small></p>

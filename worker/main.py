@@ -60,6 +60,8 @@ def execute(job):
             from ml.warmstart import initial_design
             x0 = initial_design(solid, settings)
             result = pipeline.run(solid, settings, outdir, progress, x0=x0)
+            result["warm_start"] = {"used": x0 is not None}      # False: models disagreed, cold start
+            (outdir / "result.json").write_text(json.dumps(result, indent=1))
         else:
             result = pipeline.run(solid, settings, outdir, progress, mode=job["mode"])
         progress("report")
