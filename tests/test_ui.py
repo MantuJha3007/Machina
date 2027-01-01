@@ -48,7 +48,7 @@ def button(page, name):
 def test_full_workflow_in_the_browser(live_server, test_user, page, tmp_path):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(live_server)
+    page.goto(live_server + "/login/")
     expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
     page.get_by_label("Email").fill(test_user["email"])
     page.get_by_label("Password").fill(test_user["password"])
