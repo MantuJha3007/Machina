@@ -8,3 +8,5 @@ ml/data/
 .coverage
 ml/generate.log
 demo/output/
+.venv/
+ml/model/
