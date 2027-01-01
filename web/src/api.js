@@ -1,7 +1,9 @@
+const BASE = (globalThis.LWD_API_BASE || '') + '/api'
+
 async function request(path, options) {
   let res
   try {
-    res = await fetch('/api' + path, options)
+    res = await fetch(BASE + path, options)
   } catch {
     throw new Error('Cannot reach the server. Is run_app.py running?')
   }

@@ -14,13 +14,13 @@ export function Convergence({ history }) {
   const x = (it) => 46 + ((it - first) / Math.max(last - first, 1)) * (W - 56)
   const y = (v) => 8 + (1 - (v - lo) / (hi - lo || 1)) * (H - 28)
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="chart" role="img" aria-label="Compliance against iteration">
+    <svg viewBox={`0 0 ${W} ${H}`} className="chart" role="img" aria-label="Optimization objective against iteration">
       <polyline points={history.map((h) => `${x(h.iteration)},${y(h.compliance)}`).join(' ')} />
       <text x="2" y={y(hi) + 4}>{hi.toFixed(0)}</text>
       <text x="2" y={y(lo) + 4}>{lo.toFixed(0)}</text>
       <text x="46" y={H - 4}>iteration {first}</text>
       <text x={W - 10} y={H - 4} textAnchor="end">
-        iteration {last} | compliance N mm (jumps = penalty/projection raised)
+        iteration {last} | objective (eroded-design compliance, N mm)
       </text>
     </svg>
   )

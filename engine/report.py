@@ -109,10 +109,12 @@ def write_report(rundir, result: dict, title: str, path=None):
         fig, ax = plt.subplots(figsize=(6, 2.6))
         ax.plot([h["iteration"] for h in opt["history"]], [h["compliance"] for h in opt["history"]])
         ax.set_xlabel("iteration")
-        ax.set_ylabel("compliance, N mm")
+        ax.set_ylabel("objective, N mm")
         story += [P("Convergence", "Heading2"),
                   P(f"{opt['iterations']} iterations, converged: {'yes' if opt['converged'] else 'NO'}. "
-                    "Jumps occur where penalization or projection sharpness is raised."),
+                    "The curve is the optimization objective: compliance of the eroded (slimmer) design used "
+                    "to enforce minimum width, so it is higher than the final part. Jumps occur where "
+                    "penalization or projection sharpness is raised."),
                   _figure(fig, 150)]
     if "search" in result:
         story += [P("Volume search", "Heading2"),
@@ -124,6 +126,6 @@ def write_report(rundir, result: dict, title: str, path=None):
                 "fixed faces, which is stiffer than a real bolted joint. The optimizer uses a 2D "
                 "plane-stress model. Buckling, fatigue, vibration, contact, thermal and out-of-plane "
                 "loads are not analysed. No physical test has been done."),
-              P(f"Software: {escape(str(result['versions']))}")]
+              P("Software: " + escape(", ".join(f"{k} {v}" for k, v in result["versions"].items())))]
     SimpleDocTemplate(str(path), pagesize=A4, title=title, leftMargin=20 * mm, rightMargin=20 * mm).build(story)
     return path

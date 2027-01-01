@@ -1,0 +1,10 @@
+numpy==2.6.0
+scipy==1.18.1
+matplotlib==3.11.2
+build123d==0.15.0
+netgen-mesher==6.2.2608
+fastapi==0.170.9
+uvicorn[standard]
+python-multipart
+pydantic
+reportlab==5.2.0
