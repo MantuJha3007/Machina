@@ -45,10 +45,16 @@ def button(page, name):
     return page.get_by_role("button", name=name, exact=True)
 
 
-def test_full_workflow_in_the_browser(live_server, page, tmp_path):
+def test_full_workflow_in_the_browser(live_server, test_user, page, tmp_path):
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(live_server)
+    expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
+    page.get_by_label("Email").fill(test_user["email"])
+    page.get_by_label("Password").fill(test_user["password"])
+    button(page, "Sign in").click()
+    expect(page.get_by_role("heading", name=f"Welcome back, {test_user['name']}")).to_be_visible()
+    page.get_by_role("link", name="Open Workspace").click()
     expect(page.get_by_text("CalculiX ready")).to_be_visible()
 
     # an invalid upload is rejected with a message

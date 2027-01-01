@@ -1,4 +1,6 @@
 import type {
+  AuthResponse,
+  AuthUser,
   FieldData,
   Geometry,
   HealthResponse,
@@ -17,7 +19,7 @@ const getBase = () => {
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   let res: Response
   try {
-    res = await fetch(getBase() + path, options)
+    res = await fetch(getBase() + path, { credentials: 'include', ...options })
   } catch {
     throw new Error('Cannot reach the server. Is run_app.py running?')
   }
@@ -47,6 +49,20 @@ const json = (method: string, body: unknown): RequestInit => ({
 export const api = {
   health: () => request<HealthResponse>('/health'),
   materials: () => request<MaterialsMap>('/materials'),
+  me: () => request<{ user: AuthUser }>('/auth/me'),
+  register: (name: string, email: string, password: string) =>
+    request<AuthResponse>('/auth/register', json('POST', { name, email, password })),
+  verifyEmail: (email: string, code: string) =>
+    request<AuthResponse>('/auth/verify-email', json('POST', { email, code })),
+  resendCode: (email: string, kind: 'verify' | 'reset') =>
+    request<AuthResponse>('/auth/resend-code', json('POST', { email, kind })),
+  login: (email: string, password: string) =>
+    request<AuthResponse>('/auth/login', json('POST', { email, password })),
+  logout: () => request<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
+  forgotPassword: (email: string) =>
+    request<AuthResponse>('/auth/forgot-password', json('POST', { email })),
+  resetPassword: (email: string, code: string, new_password: string) =>
+    request<AuthResponse>('/auth/reset-password', json('POST', { email, code, new_password })),
   runs: () => request<RunSummary[]>('/runs'),
   createProject: (name: string) => request<{ id: number }>('/projects', json('POST', { name })),
   benchmark: (pid: number, name: string) =>

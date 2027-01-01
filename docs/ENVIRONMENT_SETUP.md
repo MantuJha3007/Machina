@@ -44,6 +44,17 @@ Optional AI code (not needed for anything else):
 | `LWD_CCX` | unset | path to a native `ccx` binary instead of Docker |
 | `LWD_CCX_IMAGE` | `lwd-ccx` | Docker image name |
 | `LWD_SHOTS` | unset | folder for browser-test screenshots |
+| `LWD_MAIL_MODE` | `console` | `console` (prints OTPs) or `gmail` (Gmail REST API) |
+| `GOOGLE_CLIENT_ID` | unset | Google OAuth client ID (for Login with Google and Gmail API) |
+| `GOOGLE_CLIENT_SECRET` | unset | Google OAuth client secret |
+| `GOOGLE_REFRESH_TOKEN` | unset | OAuth refresh token with `gmail.send` scope (Gmail API only) |
+| `GMAIL_SENDER` | unset | sender Gmail address (Gmail API only) |
+| `GOOGLE_REDIRECT_URI` | `http://127.0.0.1:8000/api/auth/google/callback` | callback URL for Google Sign-In |
+| `LWD_SESSION_DAYS` | 7 | session cookie lifetime in days |
+| `LWD_COOKIE_SECURE` | 0 | set `1` only behind HTTPS/TLS |
+
+Copy `.env.example` to `.env` to configure these locally (`run_app.py` loads `.env` without overriding
+already-exported environment variables). Never commit `.env`.
 
 No secrets or accounts are needed. If a virtual environment path is very long, Windows path limits
 can break the CAD packages; use a short path such as `C:\venvs\lwd`.

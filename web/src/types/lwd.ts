@@ -2,6 +2,23 @@ export interface HealthResponse {
   ok: boolean
   calculix: boolean
   ai_model: boolean
+  mail_mode?: 'console' | 'gmail' | string
+  google_oauth?: boolean
+}
+
+export interface AuthUser {
+  id: number
+  email: string
+  name: string
+  is_verified: boolean
+}
+
+export interface AuthResponse {
+  ok: boolean
+  user?: AuthUser
+  email?: string
+  mail_mode?: string
+  message?: string
 }
 
 export interface Material {
@@ -85,6 +102,9 @@ export interface RunSummary {
   status: string
   created: number
   geometry: string
+  mass_saving?: number | null
+  verdict?: string | null
+  failed_count?: number | null
 }
 
 export interface HistoryPoint {

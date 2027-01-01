@@ -1,11 +1,14 @@
 'use client'
 
 import dynamic from 'next/dynamic'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/api'
 import { densityColor, ramp, rampCss } from '@/lib/colors'
 import { Checks, Comparison, Convergence, KpiSummary } from '@/components/Results'
 import type {
+  AuthUser,
   FieldData,
   FieldKey,
   Geometry,
@@ -117,7 +120,15 @@ const toPayload = (s: Settings): Settings => ({
   ),
 })
 
-export default function WorkspaceApp() {
+export interface WorkspaceAppProps {
+  initialRunId?: number | null
+  initialBenchmark?: string | null
+}
+
+export default function WorkspaceApp({ initialRunId = null, initialBenchmark = null }: WorkspaceAppProps) {
+  const router = useRouter()
+  const [user, setUser] = useState<AuthUser | null>(null)
+  const [authReady, setAuthReady] = useState(false)
   const [dark, setDark] = useState(true)
   const [dragging, setDragging] = useState(false)
   const [health, setHealth] = useState<HealthResponse | null>(null)
@@ -142,6 +153,7 @@ export default function WorkspaceApp() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const runRef = useRef<number | null>(null)
+  const bootRef = useRef(false)
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
@@ -153,10 +165,24 @@ export default function WorkspaceApp() {
   const refreshHistory = useCallback(() => api.runs().then(setHistory).catch(fail), [fail])
 
   useEffect(() => {
-    api.health().then(setHealth).catch(fail)
-    api.materials().then(setMaterials).catch(fail)
-    refreshHistory()
-  }, [fail, refreshHistory])
+    let mounted = true
+    api
+      .me()
+      .then((res) => {
+        if (!mounted) return
+        setUser(res.user)
+        setAuthReady(true)
+        api.health().then(setHealth).catch(fail)
+        api.materials().then(setMaterials).catch(fail)
+        refreshHistory()
+      })
+      .catch(() => {
+        if (mounted) router.replace('/login/')
+      })
+    return () => {
+      mounted = false
+    }
+  }, [fail, refreshHistory, router])
 
   const reset = () => {
     runRef.current = null
@@ -295,7 +321,7 @@ export default function WorkspaceApp() {
     }
   }
 
-  const reopen = async (id: number) => {
+  const reopen = useCallback(async (id: number) => {
     setBusy(true)
     setError('')
     try {
@@ -311,6 +337,25 @@ export default function WorkspaceApp() {
       fail(e)
     } finally {
       setBusy(false)
+    }
+  }, [fail, loadOutputs])
+
+  useEffect(() => {
+    if (!authReady || bootRef.current) return
+    if (initialRunId) {
+      bootRef.current = true
+      reopen(initialRunId)
+    } else if (initialBenchmark && ['cantilever', 'bracket', 'robot_link'].includes(initialBenchmark)) {
+      bootRef.current = true
+      openGeometry((p) => api.benchmark(p, initialBenchmark))
+    }
+  }, [authReady, initialRunId, initialBenchmark, reopen])
+
+  const handleLogout = async () => {
+    try {
+      await api.logout()
+    } finally {
+      router.replace('/login/')
     }
   }
 
@@ -367,6 +412,17 @@ export default function WorkspaceApp() {
   const ready = Boolean(settings && settings.supports.length > 0 && settings.loads.length > 0)
   const activeStageIdx = run ? STAGES.indexOf(run.stage) : -1
 
+  if (!authReady || !user) {
+    return (
+      <div className="empty" style={{ minHeight: '100vh' }}>
+        <div className="empty-card">
+          <h3>Machina Workspace</h3>
+          <p>Checking session…</p>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="app">
       <header>
@@ -376,8 +432,19 @@ export default function WorkspaceApp() {
           </div>
           <h1>Machina</h1>
         </div>
-        <span className="subtitle">2.5D topology optimization · in-plane loads · mm, N, MPa</span>
+        <nav className="nav-links" aria-label="Primary navigation">
+          <Link href="/dashboard/" className="nav-link">
+            Dashboard
+          </Link>
+          <Link href="/workspace/" className="nav-link active">
+            Workspace
+          </Link>
+        </nav>
+        <span className="subtitle">2.5D · mm, N, MPa</span>
         <div className="header-actions">
+          <span className="user-pill" title={user.email}>
+            {user.email}
+          </span>
           <button
             type="button"
             className="theme-toggle"
@@ -385,6 +452,9 @@ export default function WorkspaceApp() {
             aria-label="Toggle color theme"
           >
             {dark ? '☀ Light' : '☾ Dark'}
+          </button>
+          <button type="button" className="theme-toggle" onClick={handleLogout}>
+            Logout
           </button>
           {health && (
             <span className={`pill ${health.calculix ? 'ok' : 'bad'}`}>

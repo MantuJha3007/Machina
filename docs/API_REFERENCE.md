@@ -1,8 +1,15 @@
 # API reference
 
-Source of truth: `api/app.py`. Base URL `http://127.0.0.1:8000`. Interactive schema at `/docs`
-while running. **No authentication**; the only protections are the loopback bind and a Host header
-allow-list (`127.0.0.1`, `localhost`, `testserver`; other hosts get 400).
+Source of truth: `api/app.py` and `api/auth.py`. Base URL `http://127.0.0.1:8000`. Interactive
+schema at `/docs` while running. Session-cookie auth (`lwd_session`, HttpOnly, SameSite=Lax) protects
+all `/api/projects*` and `/api/runs*` routes, scoped to the owning user. Mail delivery uses
+`LWD_MAIL_MODE=console` (default dev mode) or `gmail` (Gmail REST API OAuth2 refresh token).
+Host header allow-list (`127.0.0.1`, `localhost`, `testserver`; other hosts get 400).
+
+Auth endpoints: `POST /api/auth/register`, `POST /api/auth/verify-email`,
+`POST /api/auth/resend-code`, `POST /api/auth/login`, `POST /api/auth/logout`,
+`GET /api/auth/me`, `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`,
+`GET /api/auth/google/start`, `GET /api/auth/google/callback`.
 
 Errors: JSON `{"detail": ...}`. 404 unknown id or unavailable file, 409 AI model not installed,
 413 file too large, 422 invalid input (`detail` is a string, or a list for schema errors).

@@ -12,9 +12,18 @@ from engine.geometry import load_step, write_step
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("LWD_DATA", str(tmp_path))
+    monkeypatch.setenv("LWD_MAIL_MODE", "console")
+    sent = []
+    import api.mailer
+    monkeypatch.setattr(api.mailer, "send_email", lambda to, subj, body: (sent.append((to, subj, body)) or "console"))
     import api.app
     importlib.reload(api.app)
-    return TestClient(api.app.app)
+    tc = TestClient(api.app.app)
+    r = tc.post("/api/auth/register", json={"name": "Tester", "email": "t@example.com", "password": "password123"})
+    assert r.status_code == 201
+    code = sent[-1][2].split(": ", 1)[1].splitlines()[0].strip()
+    assert tc.post("/api/auth/verify-email", json={"email": "t@example.com", "code": code}).status_code == 200
+    return tc
 
 
 def _bracket(client):

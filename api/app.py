@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 import numpy as np
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,12 +20,13 @@ from engine.materials import MATERIALS
 from engine.topopt import Simp
 from engine.verify import CCX_IMAGE
 
-from . import store
+from . import auth, mailer, store
 
 app = FastAPI(title="Lightweight design API", version="0.1.0")
 # Blocks DNS-rebinding attacks on the local server.
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 store.init()
+app.include_router(auth.router)
 
 
 class Load(BaseModel):
@@ -83,6 +84,28 @@ def _need(table, ident):
     return row
 
 
+def _need_project(project_id: int, user_id: int):
+    row = _need("projects", project_id)
+    if row["user_id"] != user_id:
+        raise HTTPException(404, f"Project {project_id} not found")
+    return row
+
+
+def _need_run(run_id: int, user_id: int):
+    with store.db() as con:
+        row = con.execute(
+            "SELECT r.* FROM runs r "
+            "JOIN setups s ON s.id=r.setup_id "
+            "JOIN geometries g ON g.id=s.geometry_id "
+            "JOIN projects p ON p.id=g.project_id "
+            "WHERE r.id=? AND p.user_id=?",
+            (run_id, user_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(404, f"Run {run_id} not found")
+    return dict(row)
+
+
 def ai_available() -> bool:
     return (store.ROOT / "ml" / "model" / "warmstart.pt").is_file()
 
@@ -96,7 +119,13 @@ def health():
                                    timeout=20).returncode == 0
         except subprocess.TimeoutExpired:
             ready = False
-    return {"ok": True, "calculix": ready, "ai_model": ai_available()}
+    return {
+        "ok": True,
+        "calculix": ready,
+        "ai_model": ai_available(),
+        "mail_mode": mailer.mail_mode(),
+        "google_oauth": auth.google_oauth_enabled(),
+    }
 
 
 @app.get("/api/materials")
@@ -110,14 +139,20 @@ def list_benchmarks():
 
 
 @app.get("/api/projects")
-def projects():
+def projects(user: dict = Depends(auth.current_user)):
     with store.db() as con:
-        return [dict(r) for r in con.execute("SELECT * FROM projects ORDER BY id DESC")]
+        return [
+            dict(r)
+            for r in con.execute(
+                "SELECT * FROM projects WHERE user_id=? ORDER BY id DESC",
+                (user["id"],),
+            )
+        ]
 
 
 @app.post("/api/projects", status_code=201)
-def create_project(body: ProjectIn):
-    return {"id": store.insert("projects", name=body.name)}
+def create_project(body: ProjectIn, user: dict = Depends(auth.current_user)):
+    return {"id": store.insert("projects", name=body.name, user_id=user["id"])}
 
 
 def _register(project_id, name, path: Path, profile, default=None):
@@ -135,8 +170,8 @@ def _new_path() -> Path:
 
 
 @app.post("/api/projects/{project_id}/benchmark/{name}", status_code=201)
-def add_benchmark(project_id: int, name: str):
-    _need("projects", project_id)
+def add_benchmark(project_id: int, name: str, user: dict = Depends(auth.current_user)):
+    _need_project(project_id, user["id"])
     if name not in benchmarks.BENCHMARKS:
         raise HTTPException(404, "Unknown benchmark")
     solid, profile, setup = benchmarks.build(name)
@@ -146,8 +181,8 @@ def add_benchmark(project_id: int, name: str):
 
 
 @app.post("/api/projects/{project_id}/geometry", status_code=201)
-def upload_geometry(project_id: int, file: UploadFile = File(...)):
-    _need("projects", project_id)
+def upload_geometry(project_id: int, file: UploadFile = File(...), user: dict = Depends(auth.current_user)):
+    _need_project(project_id, user["id"])
     data = file.file.read(MAX_STEP_BYTES + 1)
     if len(data) > MAX_STEP_BYTES:
         raise HTTPException(413, "STEP file is larger than 20 MB")
@@ -163,8 +198,9 @@ def upload_geometry(project_id: int, file: UploadFile = File(...)):
 
 
 @app.put("/api/projects/{project_id}/setup")
-def save_setup(project_id: int, body: SetupIn):
+def save_setup(project_id: int, body: SetupIn, user: dict = Depends(auth.current_user)):
     """Validate completely (mesh, supports, keep regions, volume) before saving."""
+    _need_project(project_id, user["id"])
     geo = _need("geometries", body.geometry_id)
     if geo["project_id"] != project_id:
         raise HTTPException(404, "Geometry is not part of this project")
@@ -186,7 +222,8 @@ def save_setup(project_id: int, body: SetupIn):
 
 
 @app.post("/api/projects/{project_id}/runs", status_code=202)
-def start_run(project_id: int, body: RunIn):
+def start_run(project_id: int, body: RunIn, user: dict = Depends(auth.current_user)):
+    _need_project(project_id, user["id"])
     setup = _need("setups", body.setup_id)
     if store.get("geometries", setup["geometry_id"])["project_id"] != project_id:
         raise HTTPException(404, "Setup is not part of this project")
@@ -203,18 +240,44 @@ def _run_view(run):
 
 
 @app.get("/api/runs")
-def list_runs():
+def list_runs(user: dict = Depends(auth.current_user)):
     with store.db() as con:
-        rows = con.execute("SELECT r.id, r.mode, r.status, r.created, g.name AS geometry FROM runs r "
-                           "JOIN setups s ON s.id=r.setup_id JOIN geometries g ON g.id=s.geometry_id "
-                           "ORDER BY r.id DESC LIMIT 30")
-        return [dict(r) for r in rows]
+        rows = con.execute(
+            "SELECT r.id, r.mode, r.status, r.created, g.name AS geometry "
+            "FROM runs r "
+            "JOIN setups s ON s.id=r.setup_id "
+            "JOIN geometries g ON g.id=s.geometry_id "
+            "JOIN projects p ON p.id=g.project_id "
+            "WHERE p.user_id=? "
+            "ORDER BY r.id DESC LIMIT 30",
+            (user["id"],),
+        )
+        out = []
+        for r in rows:
+            item = dict(r)
+            item["mass_saving"] = None
+            item["verdict"] = None
+            item["failed_count"] = None
+            if item["status"] == "done":
+                res_file = store.run_dir(item["id"]) / "result.json"
+                if res_file.is_file():
+                    try:
+                        res = json.loads(res_file.read_text())
+                        item["mass_saving"] = res.get("mass_saving")
+                        st = res.get("status")
+                        if st:
+                            item["verdict"] = st.get("label")
+                            item["failed_count"] = len(st.get("failed") or [])
+                    except (OSError, json.JSONDecodeError):
+                        pass
+            out.append(item)
+        return out
 
 
 @app.get("/api/runs/{run_id}/setup")
-def run_setup(run_id: int):
+def run_setup(run_id: int, user: dict = Depends(auth.current_user)):
     """Everything needed to reopen a run in the interface."""
-    setup = store.get("setups", _need("runs", run_id)["setup_id"])
+    setup = store.get("setups", _need_run(run_id, user["id"])["setup_id"])
     geo = store.get("geometries", setup["geometry_id"])
     return {"settings": json.loads(setup["settings"]),
             "geometry": {"id": geo["id"], "name": geo["name"], "project_id": geo["project_id"],
@@ -222,8 +285,8 @@ def run_setup(run_id: int):
 
 
 @app.get("/api/runs/{run_id}")
-def get_run(run_id: int):
-    run = _need("runs", run_id)
+def get_run(run_id: int, user: dict = Depends(auth.current_user)):
+    run = _need_run(run_id, user["id"])
     out = _run_view(run)
     result = store.run_dir(run_id) / "result.json"
     if run["status"] == "done" and result.is_file():
@@ -232,8 +295,8 @@ def get_run(run_id: int):
 
 
 @app.get("/api/runs/{run_id}/events")
-async def events(run_id: int):
-    _need("runs", run_id)
+async def events(run_id: int, user: dict = Depends(auth.current_user)):
+    _need_run(run_id, user["id"])
 
     async def stream():
         previous = None
@@ -250,8 +313,8 @@ async def events(run_id: int):
 
 
 @app.post("/api/runs/{run_id}/cancel")
-def cancel(run_id: int):
-    _need("runs", run_id)
+def cancel(run_id: int, user: dict = Depends(auth.current_user)):
+    _need_run(run_id, user["id"])
     with store.db() as con:
         con.execute("UPDATE runs SET status='cancelled', cancel=1 WHERE id=? AND status='queued'", (run_id,))
         con.execute("UPDATE runs SET cancel=1 WHERE id=? AND status='running'", (run_id,))
@@ -263,8 +326,8 @@ def _round(a, n=5):
 
 
 @app.get("/api/runs/{run_id}/fields/{state}")
-def fields(run_id: int, state: str):
-    _need("runs", run_id)
+def fields(run_id: int, state: str, user: dict = Depends(auth.current_user)):
+    _need_run(run_id, user["id"])
     d = store.run_dir(run_id)
     if state == "live":
         f = d / "live_density.npy"
@@ -282,8 +345,8 @@ def fields(run_id: int, state: str):
 
 
 @app.get("/api/runs/{run_id}/grid")
-def grid_of_run(run_id: int):
-    run = _need("runs", run_id)
+def grid_of_run(run_id: int, user: dict = Depends(auth.current_user)):
+    run = _need_run(run_id, user["id"])
     setup = store.get("setups", run["setup_id"])
     geo = store.get("geometries", setup["geometry_id"])
     _solid, profile = load_step(geo["path"])
@@ -292,9 +355,9 @@ def grid_of_run(run_id: int):
 
 
 @app.get("/api/runs/{run_id}/mesh/{which}")
-def mesh(run_id: int, which: str):
+def mesh(run_id: int, which: str, user: dict = Depends(auth.current_user)):
     """Surface of the verification mesh with CalculiX displacements."""
-    _need("runs", run_id)
+    _need_run(run_id, user["id"])
     f = store.run_dir(run_id) / f"mesh_{which}.npz"
     if which not in ("original", "optimized") or not f.is_file():
         raise HTTPException(404, "Mesh not available")
@@ -309,8 +372,8 @@ EXPORTS = {"step": ("optimized.step", "application/step"), "stl": ("optimized.st
 
 
 @app.get("/api/runs/{run_id}/exports/{fmt}")
-def export(run_id: int, fmt: str):
-    run = _need("runs", run_id)
+def export(run_id: int, fmt: str, user: dict = Depends(auth.current_user)):
+    run = _need_run(run_id, user["id"])
     if fmt not in EXPORTS:
         raise HTTPException(404, "Unknown export format")
     name, media = EXPORTS[fmt]
