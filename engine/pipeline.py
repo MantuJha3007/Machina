@@ -212,3 +212,46 @@ def _save_mesh(path, res):
     m = res["mesh"]
     np.savez_compressed(path, nodes=m["nodes"].astype(np.float32), tris=m["tris"],
                         U=m["U"].astype(np.float32))
+
+
+def run_search(solid, setup: dict, outdir, progress=None, trials: int = 4) -> dict:
+    """Find the lightest volume fraction whose design passes every check (bisection)."""
+    import shutil
+    outdir = Path(outdir)
+    say = progress or (lambda stage, data=None: True)
+    lo, hi = 0.15, 0.85
+    vf = setup["volume_fraction"]
+    history, best, last = [], None, None
+    for k in range(trials):
+        sub = outdir / f"trial{k}"
+        trial_setup = {**setup, "volume_fraction": round(vf, 4)}
+        say("trial", {"trial": k + 1, "of": trials, "volume_fraction": trial_setup["volume_fraction"]})
+        try:
+            r = run(solid, trial_setup, sub, progress)
+        except ValueError as exc:                # infeasible at this volume: need more material
+            history.append({"volume_fraction": vf, "passed": False, "reason": str(exc)})
+            lo = vf
+            vf = (lo + hi) / 2
+            continue
+        passed = not r["status"]["failed"]
+        history.append({"volume_fraction": trial_setup["volume_fraction"], "passed": passed,
+                        "mass_g": r["optimized"]["verified"]["mass_kg"] * 1000,
+                        "reason": ", ".join(r["status"]["failed"])})
+        last = (sub, r)
+        if passed:
+            best, hi = (sub, r), vf
+        else:
+            lo = vf
+        vf = (lo + hi) / 2
+    chosen = best or last
+    if chosen is None:
+        raise ModelError("No trial produced a design: " + history[-1]["reason"])
+    sub, result = chosen
+    for f in sub.iterdir():
+        shutil.copy2(f, outdir / f.name)
+    for k in range(trials):
+        shutil.rmtree(outdir / f"trial{k}", ignore_errors=True)
+    result["mode"] = "search"
+    result["search"] = {"trials": history, "found_passing_design": best is not None}
+    (outdir / "result.json").write_text(json.dumps(result, indent=1))
+    return result
