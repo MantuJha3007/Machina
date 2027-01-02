@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import React, { Suspense, useEffect, useState } from 'react'
+import BrandMark from '@/components/BrandMark'
 import GoogleSignInButton from '@/components/GoogleSignInButton'
 import { api } from '@/lib/api'
 
@@ -11,7 +12,7 @@ function RegisterForm() {
   const params = useSearchParams()
   const initialVerifyEmail = params.get('verify') || ''
 
-  const [dark, setDark] = useState(true)
+  const [dark, setDark] = useState(false)
   const [googleEnabled, setGoogleEnabled] = useState<boolean | null>(null)
   const [step, setStep] = useState<'form' | 'verify'>(initialVerifyEmail ? 'verify' : 'form')
   const [name, setName] = useState('')
@@ -81,12 +82,7 @@ function RegisterForm() {
   return (
     <div className="auth-shell">
       <header>
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            M
-          </div>
-          <h1>Machina</h1>
-        </div>
+        <BrandMark />
         <span className="subtitle">2.5D topology optimization · local workspace</span>
         <div className="header-actions">
           <button

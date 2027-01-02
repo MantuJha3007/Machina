@@ -82,9 +82,9 @@ function Body({ profile, dark }: { profile: PartProfile; dark: boolean }) {
   return (
     <mesh geometry={geometry}>
       <meshStandardMaterial
-        color={dark ? '#475569' : '#c3cad4'}
-        metalness={dark ? 0.35 : 0.15}
-        roughness={dark ? 0.55 : 0.72}
+        color={dark ? '#475569' : '#ffffff'}
+        metalness={dark ? 0.35 : 0.1}
+        roughness={dark ? 0.55 : 0.62}
       />
     </mesh>
   )
@@ -97,7 +97,7 @@ function ReferenceGrid({ bounds, dark }: { bounds: [[number, number], [number, n
   const cy = (lo[1] + hi[1]) / 2
   return (
     <gridHelper
-      args={[span, 28, dark ? '#2a3647' : '#cbd5e1', dark ? '#1a2330' : '#dde4ed']}
+      args={[span, 28, dark ? '#2a3647' : '#aeb9dc', dark ? '#1a2330' : '#c6cfe9']}
       rotation={[Math.PI / 2, 0, 0]}
       position={[cx, cy, -0.5]}
     />
@@ -476,7 +476,7 @@ export default function Viewer({
         </div>
       )}
       <Canvas camera={{ fov: 35 }} dpr={[1, 2]} gl={{ preserveDrawingBuffer: true }}>
-        <color attach="background" args={[dark ? '#0a0e13' : '#eef2f6']} />
+        <color attach="background" args={[dark ? '#0e111b' : '#dce1f4']} />
         <ambientLight intensity={dark ? 1.15 : 1.4} />
         <directionalLight position={[120, -200, 420]} intensity={dark ? 1.35 : 1.1} />
         <directionalLight position={[-120, 200, -150]} intensity={dark ? 0.45 : 0.2} />

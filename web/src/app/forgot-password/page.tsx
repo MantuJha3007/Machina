@@ -3,11 +3,12 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import React, { useEffect, useState } from 'react'
+import BrandMark from '@/components/BrandMark'
 import { api } from '@/lib/api'
 
 export default function ForgotPasswordPage() {
   const router = useRouter()
-  const [dark, setDark] = useState(true)
+  const [dark, setDark] = useState(false)
   const [step, setStep] = useState<'request' | 'reset'>('request')
   const [email, setEmail] = useState('')
   const [code, setCode] = useState('')
@@ -55,12 +56,7 @@ export default function ForgotPasswordPage() {
   return (
     <div className="auth-shell">
       <header>
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            M
-          </div>
-          <h1>Machina</h1>
-        </div>
+        <BrandMark />
         <span className="subtitle">2.5D topology optimization · local workspace</span>
         <div className="header-actions">
           <button

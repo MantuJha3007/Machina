@@ -14,6 +14,7 @@
 | D10 | AI only proposes a start design; physics decides | AI output as a design | safety and honesty |
 | D11 | Failing checks are reported, never tuned away | relaxing limits for the cantilever | evidence over appearance |
 | D12 | Frontend migrated to Next.js 16 (TypeScript, App Router, `output: 'export'`) serving `web/out/` from FastAPI | extra Node server in `run_app.py` | keeps local single-command startup while matching target stack and adding redesigned dark/light CAD workspace |
+| D13 | Periwinkle editorial landing page (`web/src/app/landing.css` + `page.tsx`, Jura/Plus Jakarta Sans/JetBrains Mono) and `.agents/skills/periwinkle-editorial-landing` skill | rewriting shared `globals.css` or repeating 3-card SaaS rows | isolates landing aesthetic from the dark CAD workspace while enforcing distinct layouts per section and preserving honest benchmark/scope data |
 
 ## Open decisions (owner's call)
 1. Optimizer for stress/displacement constraints (write MMA from the literature, or another permissive implementation).
