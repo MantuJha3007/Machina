@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/api'
 import { densityColor, ramp, rampCss } from '@/lib/colors'
+import BrandMark from '@/components/BrandMark'
 import { Checks, Comparison, Convergence, KpiSummary } from '@/components/Results'
 import type {
   AuthUser,
@@ -129,7 +130,7 @@ export default function WorkspaceApp({ initialRunId = null, initialBenchmark = n
   const router = useRouter()
   const [user, setUser] = useState<AuthUser | null>(null)
   const [authReady, setAuthReady] = useState(false)
-  const [dark, setDark] = useState(true)
+  const [dark, setDark] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [health, setHealth] = useState<HealthResponse | null>(null)
   const [materials, setMaterials] = useState<MaterialsMap>({})
@@ -426,12 +427,7 @@ export default function WorkspaceApp({ initialRunId = null, initialBenchmark = n
   return (
     <div className="app">
       <header>
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            M
-          </div>
-          <h1>Machina</h1>
-        </div>
+        <BrandMark />
         <nav className="nav-links" aria-label="Primary navigation">
           <Link href="/dashboard/" className="nav-link">
             Dashboard

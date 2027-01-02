@@ -12,6 +12,7 @@ Antigravity discovers project skills in `.agents/skills/<name>/SKILL.md` and loa
 | [independent-verification](../.agents/skills/independent-verification/SKILL.md) | Work on the CalculiX/Netgen verification, limits, safety factor or mesh-refinement check. |
 | [fastapi-backend](../.agents/skills/fastapi-backend/SKILL.md) | Change HTTP endpoints, validation, SQLite storage or the worker. |
 | [react-three-frontend](../.agents/skills/react-three-frontend/SKILL.md) | Change the React interface or the three.js viewer. |
+| [periwinkle-editorial-landing](../.agents/skills/periwinkle-editorial-landing/SKILL.md) | Style, typography, and multi-layout sections for the Machina landing page (`web/src/app/page.tsx`). |
 | [ml-experimentation](../.agents/skills/ml-experimentation/SKILL.md) | Work on the warm-start data, model, training or evaluation in ml/. |
 | [engineering-testing](../.agents/skills/engineering-testing/SKILL.md) | Add or run tests, benchmarks and numerical validation. |
 | [debug-review-regression](../.agents/skills/debug-review-regression/SKILL.md) | Diagnose a failure, review a diff, or guard against regressions. |

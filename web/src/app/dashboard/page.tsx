@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import React, { useEffect, useMemo, useState } from 'react'
+import BrandMark from '@/components/BrandMark'
 import { api } from '@/lib/api'
 import type { AuthUser, HealthResponse, RunSummary } from '@/types/lwd'
 
@@ -200,7 +201,7 @@ function PartIcon({ kind }: { kind: 'upload' | BenchKey }) {
 
 export default function DashboardPage() {
   const router = useRouter()
-  const [dark, setDark] = useState(true)
+  const [dark, setDark] = useState(false)
   const [tab, setTab] = useState<DashTab>('overview')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [search, setSearch] = useState('')
@@ -318,12 +319,7 @@ export default function DashboardPage() {
   return (
     <div className="dash-shell">
       <header>
-        <div className="brand">
-          <div className="brand-mark" aria-hidden="true">
-            M
-          </div>
-          <h1>Machina</h1>
-        </div>
+        <BrandMark />
         <nav className="nav-links" aria-label="Primary navigation">
           <Link href="/dashboard/" className="nav-link active">
             Dashboard
